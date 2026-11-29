@@ -45,7 +45,7 @@ public class KafkaConfiguration {
 
     @Bean
     public CommonErrorHandler kafkaErrorHandler(
-            KafkaTemplate<Object, Object> kafkaTemplate,
+            KafkaTemplate<String, Object> kafkaTemplate,
             MessagingProperties properties
     ) {
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(

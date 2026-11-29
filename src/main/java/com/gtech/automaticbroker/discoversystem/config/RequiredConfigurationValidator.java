@@ -16,7 +16,18 @@ public class RequiredConfigurationValidator {
             "DISCOVER_KAFKA_BOOTSTRAP_SERVERS",
             "DISCOVER_KAFKA_CONSUMER_GROUP",
             "DISCOVER_KAFKA_REQUEST_TOPIC",
-            "DISCOVER_KAFKA_RESPONSE_TOPIC"
+            "DISCOVER_KAFKA_RESPONSE_TOPIC",
+            "ENGINEBROKER_BASE_URL",
+            "ENGINEBROKER_TIMEOUT",
+            "KAFKA_REQUEST_TOPIC",
+            "KAFKA_RESPONSE_TOPIC",
+            "MANAGEDATABASE_SEND_TIMEOUT",
+            "MANAGEDATABASE_RESPONSE_TIMEOUT",
+            "DISCOVER_INSTANCE_SIGNING_KEY",
+            "DISCOVER_RESEARCH_MARKET",
+            "DISCOVER_RESEARCH_INSTRUMENT",
+            "DISCOVER_RESEARCH_OBJECTIVE",
+            "DISCOVER_SCHEDULE_FIXED_DELAY_MS"
     );
 
     private final Environment environment;

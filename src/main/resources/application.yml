@@ -1,8 +1,14 @@
 spring:
   application:
     name: discoverSystem
+  profiles:
+    default: local
   kafka:
     bootstrap-servers: ${DISCOVER_KAFKA_BOOTSTRAP_SERVERS}
+    properties:
+      security.protocol: ${DISCOVER_KAFKA_SECURITY_PROTOCOL}
+      sasl.mechanism: ${DISCOVER_KAFKA_SASL_MECHANISM}
+      sasl.jaas.config: 'org.apache.kafka.common.security.plain.PlainLoginModule required username="${DISCOVER_KAFKA_USERNAME}" password="${DISCOVER_KAFKA_PASSWORD}";'
     consumer:
       group-id: ${DISCOVER_KAFKA_CONSUMER_GROUP}
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
@@ -22,6 +28,19 @@ app:
     config-version: ${DISCOVER_CONFIG_VERSION}
     source-capability: ${DISCOVER_SOURCE_CAPABILITY:controlled}
     max-evidence-items: ${DISCOVER_MAX_EVIDENCE_ITEMS:100}
+    schedule:
+      market: ${DISCOVER_RESEARCH_MARKET}
+      instrument: ${DISCOVER_RESEARCH_INSTRUMENT}
+      objective: ${DISCOVER_RESEARCH_OBJECTIVE}
+      fixed-delay-ms: ${DISCOVER_SCHEDULE_FIXED_DELAY_MS}
+  integration:
+    engine-broker-base-url: ${ENGINEBROKER_BASE_URL}
+    engine-broker-timeout: ${ENGINEBROKER_TIMEOUT}
+    manage-database-request-topic: ${KAFKA_REQUEST_TOPIC}
+    manage-database-response-topic: ${KAFKA_RESPONSE_TOPIC}
+    manage-database-send-timeout: ${MANAGEDATABASE_SEND_TIMEOUT}
+    manage-database-response-timeout: ${MANAGEDATABASE_RESPONSE_TIMEOUT}
+    instance-signing-key: ${DISCOVER_INSTANCE_SIGNING_KEY}
   kafka:
     request-topic: ${DISCOVER_KAFKA_REQUEST_TOPIC}
     response-topic: ${DISCOVER_KAFKA_RESPONSE_TOPIC}

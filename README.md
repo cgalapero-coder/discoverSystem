@@ -1,99 +1,81 @@
 # discoverSystem
 
-`discoverSystem` es el microservicio genérico de descubrimiento de AutomaticBroker.
-Un mismo artefacto admite varias instancias mediante `DISCOVER_INSTANCE_ID` y
-`DISCOVER_PROFILE`; no contiene reglas de inversión ni integración financiera.
+`discoverSystem` coordina el flujo de descubrimiento de AutomaticBroker. Ejecuta
+una tarea periódica de su propia configuración y conserva el listener Kafka para
+solicitudes explícitas. Llama a la API existente de `engineBroker` y registra
+el resultado en la colección dedicada `discoveryResults` de `manageDatabase`.
+No accede directamente a MongoDB ni ejecuta operaciones financieras.
 
-## Estado del primer corte
-
-- Recibe tareas JSON desde Kafka.
-- Valida `messageId`, `correlationId`, `taskId`, `instanceId`, `profile`,
-  `payload` y `responseRequired`.
-- Rechaza una tarea si `instanceId` o `profile` no coinciden con la instancia.
-- Ejecuta una capacidad controlada que no usa fuentes externas ni presenta datos
-  simulados como hechos reales.
-- Publica una respuesta correlacionada solo si `responseRequired=true`.
-- Entrega al menos una vez; no declara exactly-once.
-- No tiene persistencia MongoDB directa. La integración con `manageDatabase`
-  queda pendiente de confirmar el topic/consumo definitivo en el código vecino.
-
-## Arquitectura
+## Flujo y contratos
 
 ```text
-DISCOVER_KAFKA_REQUEST_TOPIC
-  -> DiscoveryRequestListener
-  -> DiscoveryTaskEnvelope
-  -> DiscoveryUseCase / DiscoveryService
-  -> DiscoveryResult
-  -> DiscoveryResponsePublisher
-  -> DISCOVER_KAFKA_RESPONSE_TOPIC
+Configuración de instancia -> DiscoveryScheduler ─┐
+Kafka task topic -> DiscoveryRequestListener ─────┴-> DiscoveryWorkflow
+  -> engineBroker POST /api/v1/research
+  -> manageDatabase Kafka CREATE discoveryResults
+  -> respuesta al topic de discoverSystem (si responseRequired=true)
 ```
 
-Paquetes:
+La API de `engineBroker` requiere `market`, `instrument`, `objective` y
+`simulation=true`; admite `userId` y `userRole` opcionales. En tareas Kafka,
+`payload` debe contener los tres campos requeridos con valores no vacíos. Las
+tareas incompatibles se registran como `REJECTED` con
+`UNSUPPORTED_RESEARCH_REQUEST`, sin inventar datos.
 
-- `config`: propiedades externas y Kafka.
-- `domain`: tareas, evidencias y resultados sin dependencias de transporte.
-- `application`: caso de uso neutral respecto al dominio.
-- `messaging`: envelope, listener y publicador Kafka.
-- `observability`: exponemos Actuator; no se registran payloads ni secretos.
+La planificación se repite con el intervalo configurado y usa el mercado,
+instrumento y objetivo externos. El listener explícito usa el mismo flujo.
+Ambos llevan `instanceId`, `profile`, `configVersion`, `taskId` y
+`correlationId`. Se espera la respuesta de `engineBroker` y de
+`manageDatabase` hasta sus timeouts configurados. No se reintenta HTTP
+automáticamente: una tarea Kafka puede reintentarse según la configuración del
+listener. La entrega global es al menos una vez, no exactly-once; la persistencia
+usa un identificador estable por instancia/tarea para evitar duplicar el
+documento, aunque una reentrega puede repetir la investigación en `engineBroker`.
 
-La persistencia futura debe usar `manageDatabase` mediante Kafka. No se usa
-Spring Data MongoDB desde este proyecto.
+`manageDatabase` valida una firma HMAC-SHA256 del request de persistencia usando
+una clave distinta por `instanceId`. El campo de identidad por sí solo no se
+considera autenticación. La clave debe ser exactamente la misma en ambos
+servicios y suministrarse mediante el gestor de secretos del entorno.
 
-## Contrato técnico provisional
+## Variables de entorno
 
-`discoverSystem.requests` es el nombre de ejemplo de `.env.example`; no es un
-contrato confirmado hasta que se acuerde entre productores y consumidores.
+Copiar `.env.example` a `.env` y sustituir los valores de ejemplo. Los secretos
+se generan y almacenan fuera del repositorio. `MANAGEDATABASE_INSTANCE_KEYS`
+debe contener el mapa JSON de claves de las instancias autorizadas, incluyendo
+la misma clave que `DISCOVER_INSTANCE_SIGNING_KEY`.
 
-```json
-{
-  "messageId": "message-1",
-  "correlationId": "correlation-1",
-  "taskId": "task-1",
-  "instanceId": "discover-A",
-  "profile": "profile-A",
-  "payload": {
-    "control": "check"
-  },
-  "responseRequired": true
-}
-```
-
-La respuesta mantiene `correlationId`, identifica `taskId`/`instanceId` y contiene
-`status`, `result`, `error` y `occurredAt`.
-
-Los códigos funcionales iniciales son `INSTANCE_MISMATCH`, `PROFILE_MISMATCH`
-e `INVALID_TASK`. Los fallos técnicos no se convierten en respuestas exitosas:
-se propagan al error handler y pueden llegar a
-`<request-topic><DISCOVER_KAFKA_DLT_SUFFIX>`.
-
-## Variables
-
-| Variable | Requerida | Uso |
+| Variable | Obligatoria | Uso |
 |---|---:|---|
-| `DISCOVER_INSTANCE_ID` | Sí | Identidad obligatoria de esta instancia |
-| `DISCOVER_PROFILE` | Sí | Perfil funcional autorizado |
-| `DISCOVER_CONFIG_VERSION` | Sí | Versión registrada en cada resultado |
-| `DISCOVER_KAFKA_BOOTSTRAP_SERVERS` | Sí | Brokers Kafka |
-| `DISCOVER_KAFKA_CONSUMER_GROUP` | Sí | Grupo consumidor de esta instancia |
-| `DISCOVER_KAFKA_REQUEST_TOPIC` | Sí | Topic provisional de entrada |
-| `DISCOVER_KAFKA_RESPONSE_TOPIC` | Sí | Topic provisional de salida |
-| `DISCOVER_SOURCE_CAPABILITY` | No | Identificador de capacidad/control, default `controlled` |
-| `DISCOVER_MAX_EVIDENCE_ITEMS` | No | Límite provisional de evidencias, default `100` |
-| `DISCOVER_KAFKA_DLT_SUFFIX` | No | Sufijo DLT, default `.DLT` |
-| `DISCOVER_KAFKA_MAX_RETRIES` | No | Reintentos después del intento inicial, default `2` |
-| `DISCOVER_KAFKA_RETRY_INTERVAL_MS` | No | Backoff fijo, default `1000` |
-| `DISCOVER_KAFKA_RESPONSE_DELIVERY_TIMEOUT` | No | Timeout de publicación, default `5s` |
+| `DISCOVER_INSTANCE_ID` | Sí | Identidad autorizada; debe coincidir con una clave configurada en `manageDatabase`. |
+| `DISCOVER_PROFILE`, `DISCOVER_CONFIG_VERSION` | Sí | Perfil funcional y versión guardados con los resultados. |
+| `DISCOVER_KAFKA_BOOTSTRAP_SERVERS` | Sí | Broker para solicitudes y respuestas de discoverSystem. |
+| `DISCOVER_KAFKA_CONSUMER_GROUP` | Sí | Grupo de esta instancia; mantener distinto entre instancias funcionales. |
+| `DISCOVER_KAFKA_REQUEST_TOPIC`, `DISCOVER_KAFKA_RESPONSE_TOPIC` | Sí | Topics de tareas y respuestas explícitas de discoverSystem. |
+| `KAFKA_REQUEST_TOPIC`, `KAFKA_RESPONSE_TOPIC` | Sí | Topics existentes de solicitud/respuesta de manageDatabase. |
+| `ENGINEBROKER_BASE_URL` | Sí | URL base de engineBroker, sin credenciales; se añade `/api/v1/research`. |
+| `ENGINEBROKER_TIMEOUT` | Sí | Timeout de conexión/llamada HTTP. |
+| `MANAGEDATABASE_SEND_TIMEOUT`, `MANAGEDATABASE_RESPONSE_TIMEOUT` | Sí | Timeouts de envío y respuesta Kafka a manageDatabase. |
+| `DISCOVER_INSTANCE_SIGNING_KEY` | Sí | Clave HMAC secreta de esta instancia, mínimo 32 bytes. |
+| `DISCOVER_RESEARCH_MARKET`, `DISCOVER_RESEARCH_INSTRUMENT`, `DISCOVER_RESEARCH_OBJECTIVE` | Sí | Entrada de la tarea autónoma; son los campos del contrato real de ResearchRequest. |
+| `DISCOVER_SCHEDULE_FIXED_DELAY_MS` | Sí | Intervalo entre ejecuciones periódicas, en milisegundos. |
+| `DISCOVER_SOURCE_CAPABILITY` | No | Metadato de la capacidad controlada actual; default `controlled`. |
+| `DISCOVER_MAX_EVIDENCE_ITEMS` | No | Límite configurado de evidencias; default `100` (el corte actual no lo consume). |
+| `DISCOVER_KAFKA_DLT_SUFFIX`, `DISCOVER_KAFKA_MAX_RETRIES`, `DISCOVER_KAFKA_RETRY_INTERVAL_MS`, `DISCOVER_KAFKA_RESPONSE_DELIVERY_TIMEOUT` | No | Política de error y publicación; defaults `.DLT`, `2`, `1000` y `5s`. |
 
-La ausencia de una variable requerida provoca un fallo claro de arranque.
-No se incluyen credenciales ni valores secretos en Git.
+`manageDatabase` también requiere `MANAGEDATABASE_INSTANCE_KEYS`: JSON que mapea
+cada `instanceId` a su clave HMAC. Las credenciales y claves se proporcionan
+externamente y no se registran. Las variables Kafka/MongoDB ya existentes en
+manageDatabase y las variables de servicio de engineBroker se mantienen según
+sus respectivos READMEs.
 
 ## macOS/Linux
 
 ```bash
-cd discoverSystem
 cp .env.example .env
-set -a; source .env; set +a
+# Sustituir los valores de ejemplo y cargar las variables:
+set -a
+source .env
+set +a
 bash ./mvnw test
 bash ./mvnw spring-boot:run
 ```
@@ -101,44 +83,30 @@ bash ./mvnw spring-boot:run
 ## Windows PowerShell
 
 ```powershell
-cd discoverSystem
 Copy-Item .env.example .env
 Get-Content .env | ForEach-Object {
   if ($_ -and $_ -notmatch '^#') {
     $name, $value = $_.Split('=', 2)
-    [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    [Environment]::SetEnvironmentVariable($name, $value.Trim("'"), 'Process')
   }
 }
 .\mvnw.cmd test
 .\mvnw.cmd spring-boot:run
 ```
 
-## Pruebas
+Si falta una variable obligatoria, el servicio falla al arrancar e indica el
+nombre faltante sin imprimir secretos. Para `manageDatabase`, arranca su
+instancia con las mismas claves autorizadas configuradas en
+`MANAGEDATABASE_INSTANCE_KEYS`.
 
-Las pruebas unitarias no requieren Kafka ni Docker:
+## Pruebas y límites
 
 ```bash
 bash ./mvnw test
 ```
 
-Cobertura inicial:
-
-- selección correcta entre perfiles e instancias;
-- rechazo de mezcla entre instancias;
-- rechazo de perfiles incompatibles;
-- validación de sobres;
-- publicación condicionada por `responseRequired`;
-- límite básico de configuración.
-
-## Salud
-
-Actuator expone solo `health`, `info` y `metrics`. Los detalles de salud no se
-publican. Spring/Kafka aporta comprobaciones compatibles con el arranque.
-
-## Decisiones pendientes
-
-1. Confirmar los topics definitivos y el contrato/proveedor de tareas.
-2. Confirmar si `manageDatabase` recibe el resultado y en qué colección.
-3. Añadir idempotencia durable antes de declarar procesamiento repetible.
-4. Añadir una implementación real de fuente después de aprobar una capacidad
-   concreta, límites de red y políticas de contenido.
+Las pruebas unitarias no requieren Kafka, MongoDB, engineBroker ni Ollama. El
+servicio actual de descubrimiento sigue siendo controlado y no consulta fuentes
+externas; engineBroker ejecuta investigación en modo simulación. El resultado
+persistido refleja esa respuesta, no una oportunidad verificada ni una acción
+financiera.
