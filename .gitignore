@@ -26,5 +26,3 @@ replay_pid*
 target/
 .idea/
 *.iml
-mac.env
-.env
