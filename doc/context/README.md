@@ -6,16 +6,13 @@ necesario para entender su propósito, operación, integración y límites.
 
 ## Resumen
 
-`discoverSystem` es un consumidor de tareas Kafka desarrollado con Java y Spring
-Boot. Recibe una tarea JSON, verifica que esté destinada a la instancia y al
-perfil configurados, ejecuta una capacidad controlada y, si el mensaje lo pide,
-publica una respuesta correlacionada.
-
-La implementación actual es un esqueleto funcional: **no consulta fuentes
-externas ni realiza descubrimiento de datos real**. Emite una evidencia de
-control explícitamente marcada `NO_EXTERNAL_SOURCE`. No contiene lógica
-financiera, acceso directo a MongoDB ni integración ya confirmada con
-`manageDatabase`.
+`discoverSystem` es un microservicio Java/Spring Boot con dos flujos separados:
+un scheduler autónomo y un listener Kafka para tareas explícitas. El scheduler
+ya no llama a `engineBroker`; invoca puertos internos de proveedor, evaluación y
+persistencia, pero no hay adaptadores configurados y por ello omite la ejecución
+con un aviso. El listener Kafka conserva el flujo explícito preexistente hacia
+`engineBroker`, que registra sus resultados en `discoveryResults` de
+`manageDatabase`. No contiene lógica financiera ni acceso directo a MongoDB.
 
 | Propiedad | Valor |
 |---|---|
@@ -28,58 +25,52 @@ financiera, acceso directo a MongoDB ni integración ya confirmada con
 
 ## Responsabilidad y límites
 
-**Hace:**
+**Hace actualmente:**
 
-- Consume mensajes de un topic Kafka de entrada.
-- Valida campos obligatorios del envelope y comprueba la instancia y el perfil.
-- Devuelve resultados de éxito controlado o rechazos funcionales.
-- Publica una respuesta en el topic configurado si `responseRequired` es `true`.
-- Reintenta fallos técnicos y deriva mensajes agotados a un topic de dead-letter.
+- Invoca periódicamente un caso de uso autónomo independiente de `engineBroker`.
+- Omite y registra claramente las ejecuciones autónomas hasta que haya
+  proveedores, evaluador y repositorio de hallazgos configurados.
+- Mantiene un listener Kafka explícito separado, que valida tareas y conserva
+  el flujo de investigación REST y persistencia de resultados ya existente.
+- Publica una respuesta correlacionada para tareas Kafka cuando
+  `responseRequired=true`.
+- Configura reintentos técnicos y dead-letter en Kafka.
 
 **No hace actualmente:**
 
 - No busca ni verifica información en sistemas o fuentes externas.
-- No guarda tareas, resultados ni estado de idempotencia en una base de datos.
+- El flujo autónomo no guarda fuentes/hallazgos ni estado de idempotencia.
+- El flujo explícito sí persiste resultados de investigación mediante el
+  contrato `discoveryResults` de `manageDatabase`; no es persistencia de fuentes.
 - No garantiza procesamiento exactly-once ni evita duplicados de negocio.
 - No expone una API HTTP. Aunque incluye Actuator y configura sus endpoints, el
   proyecto no incluye un starter web para servirlos por HTTP.
 - No define los topics como contrato definitivo entre productor y consumidor.
 
-## Flujo de procesamiento
+## Flujos de procesamiento
 
 ```text
-Topic de entrada
-    │
-    ▼
-DiscoveryRequestListener
-    ├── deserializa y valida el envelope
-    ├── asigna correlationId al MDC durante el procesamiento
-    ▼
-DiscoveryUseCase → DiscoveryService
-    ├── valida instanceId y profile
-    ├── valida que payload exista
-    └── genera resultado controlado sin fuente externa
-    │
-    ├── responseRequired=false → no publica respuesta
-    ▼
-DiscoveryResponsePublisher
-    └── publica en el topic de salida con correlationId como key
+Scheduler -> AutonomousDiscoveryService
+    -> DiscoveryProvider -> DiscoveryEvaluator -> DiscoveryFindingRepository
+       (puertos internos, sin adaptadores configurados; ejecución omitida)
+
+Kafka topic -> DiscoveryRequestListener -> DiscoveryWorkflow
+    -> engineBroker POST /api/v1/research
+    -> manageDatabase Kafka CREATE discoveryResults
+    -> DiscoveryResponsePublisher (si responseRequired=true)
 ```
 
-1. `DiscoveryRequestListener` recibe el valor del mensaje como texto JSON.
-2. Deserializa a `DiscoveryTaskEnvelope`. Un JSON ilegible o campos requeridos
-   ausentes producen una excepción; no se trata como éxito.
-3. Convierte el envelope en `DiscoveryTask` y llama al caso de uso.
-4. `DiscoveryService` devuelve `REJECTED` si `instanceId`, `profile` o
-   `payload` no son válidos para esta instancia. Si pasan las verificaciones,
-   devuelve `SUCCESS` con una evidencia de control, `processed=true` y
-   `externalSourceUsed=false`.
-5. Si se requiere respuesta, `DiscoveryResponsePublisher` la envía al topic
-   configurado, usando el `correlationId` como clave Kafka y esperando hasta el
-   timeout configurado.
-6. La excepción de procesamiento/publicación se propaga al error handler Kafka.
-   Tras los reintentos, el recoverer publica el registro en el topic de dead
-   letter.
+El scheduler construye `DiscoveryCriteria` desde la configuración. Si no existen
+proveedores, evaluador o repositorio de hallazgos, el caso autónomo falla con un
+estado de configuración explícito y el scheduler lo registra como omitido; no
+llama a `engineBroker` ni envía registros a `manageDatabase`.
+
+El listener explícito Kafka conserva su flujo existente: recibe y valida
+`DiscoveryTaskEnvelope`, mapea la tarea a `engineBroker`, persiste el resultado
+firmado en `discoveryResults` y publica respuesta si se solicitó. Este canal no
+es la ruta REST BI→`engineBroker`; en el workspace no se encontró el código BI
+para confirmar su caller. Véase
+[`PENDIENTES_DESCUBRIMIENTO.md`](PENDIENTES_DESCUBRIMIENTO.md).
 
 El listener recibe topic, partición y offset como headers, pero no los usa para
 persistencia ni deduplicación. `enable-auto-commit=false` y `ack-mode=record`
@@ -282,28 +273,24 @@ doc/context/         # documentación de contexto exportable
 
 ## Decisiones pendientes y evolución
 
-1. Acordar topics y esquema/versionado del contrato con los productores y
-   consumidores.
-2. Definir qué capacidad real implementa el servicio, las fuentes autorizadas y
-   cómo se verifica la calidad/procedencia de la evidencia.
-3. Acordar el flujo con `manageDatabase`; actualmente no existe integración
-   directa ni persistencia durable.
-4. Definir idempotencia, retención y garantías de entrega antes de asumir
-   re-procesamiento seguro.
-5. Confirmar creación/gestión del topic dead-letter y configuración de seguridad
-   Kafka para cada entorno.
-6. Decidir si se necesitan endpoints HTTP de salud/operación y añadir un
-   servidor web/management de forma explícita.
+Consulta [`PENDIENTES_DESCUBRIMIENTO.md`](PENDIENTES_DESCUBRIMIENTO.md) para los
+contratos faltantes y las decisiones necesarias antes de añadir proveedores,
+persistencia de hallazgos o cambiar el canal de solicitudes explícitas.
 
 ## Integración actual
 
 La planificación autónoma usa `DISCOVER_RESEARCH_MARKET`,
 `DISCOVER_RESEARCH_INSTRUMENT`, `DISCOVER_RESEARCH_OBJECTIVE` y
-`DISCOVER_SCHEDULE_FIXED_DELAY_MS`. Las tareas Kafka explícitas usan los mismos
-campos de entrada si se deben mapear a `engineBroker`; las tareas incompatibles
-se registran como rechazo funcional. `DiscoveryWorkflow` invoca el contrato
-existente `POST /api/v1/research` y persiste el `DiscoveryResult` completo
-mediante `CREATE` en `discoveryResults` de manageDatabase.
+`DISCOVER_SCHEDULE_FIXED_DELAY_MS`. Invoca `AutonomousDiscoveryService`, que
+requiere puertos internos de proveedor, evaluación y repositorio. Como no hay
+implementaciones concretas disponibles, la ejecución se omite de forma explícita
+y no accede a sistemas externos.
+
+El listener Kafka de tareas explícitas conserva el flujo heredado:
+`DiscoveryWorkflow` invoca el contrato existente `POST /api/v1/research` y
+persiste el `DiscoveryResult` completo mediante `CREATE` firmado en
+`discoveryResults` de `manageDatabase`. No es la ruta REST BI→`engineBroker`;
+falta confirmar el caller y decidir si este listener Kafka debe mantenerse.
 
 La versión 1 del registro contiene la identidad, correlación, perfil, versión
 de configuración, estado, errores y resultado. manageDatabase verifica la
@@ -312,11 +299,12 @@ consultas Mongo. Los topics de persistencia son los ya configurados por
 `KAFKA_REQUEST_TOPIC` y `KAFKA_RESPONSE_TOPIC`; no reemplazan los topics de
 tareas/respuestas de discoverSystem.
 
-La entrega sigue siendo al menos una vez: el registro tiene ID estable por
-instancia/tarea, pero una reentrega puede repetir la llamada HTTP antes de que
-se confirme la persistencia. No se afirma exactly-once. El planificador corre
-por proceso; despliega una sola réplica planificadora por `instanceId` hasta
-contar con un mecanismo de liderazgo distribuido.
+Para el flujo explícito, la entrega sigue siendo al menos una vez: el registro
+tiene ID estable por instancia/tarea, pero una reentrega puede repetir la llamada
+HTTP antes de confirmar la persistencia. No se afirma exactly-once. El
+planificador corre por proceso; despliega una sola réplica planificadora por
+`instanceId` hasta contar con un mecanismo de liderazgo distribuido. La
+persistencia de hallazgos autónomos no está implementada.
 
 ## Referencias en el código
 
