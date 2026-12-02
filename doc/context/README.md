@@ -7,10 +7,10 @@ necesario para entender su propósito, operación, integración y límites.
 ## Resumen
 
 `discoverSystem` es un microservicio Java/Spring Boot con dos flujos separados:
-un scheduler autónomo y un listener Kafka para tareas explícitas. El scheduler
-ya no llama a `engineBroker`; invoca puertos internos de proveedor, evaluación y
-persistencia, pero no hay adaptadores configurados y por ello omite la ejecución
-con un aviso. El listener Kafka conserva el flujo explícito preexistente hacia
+un scheduler de descubrimiento y un listener Kafka para tareas explícitas. El
+scheduler consulta por REST el índice local de `webSearch`, clasifica candidatos
+en este servicio y no llama a Tavily ni a `engineBroker`; no persiste candidatos
+ni realiza evaluación financiera. El listener Kafka conserva el flujo explícito preexistente hacia
 `engineBroker`, que registra sus resultados en `discoveryResults` de
 `manageDatabase`. No contiene lógica financiera ni acceso directo a MongoDB.
 
@@ -27,9 +27,10 @@ con un aviso. El listener Kafka conserva el flujo explícito preexistente hacia
 
 **Hace actualmente:**
 
-- Invoca periódicamente un caso de uso autónomo independiente de `engineBroker`.
-- Omite y registra claramente las ejecuciones autónomas hasta que haya
-  proveedores, evaluador y repositorio de hallazgos configurados.
+- Ejecuta tres consultas generales por REST contra `webSearch` y combina por URL
+  las respuestas que pertenecen a varias categorías.
+- Emite un JSON provisional por página, con evidencia y estado de clasificación
+  no verificado; el límite por consulta es configurable.
 - Mantiene un listener Kafka explícito separado, que valida tareas y conserva
   el flujo de investigación REST y persistencia de resultados ya existente.
 - Publica una respuesta correlacionada para tareas Kafka cuando
@@ -38,7 +39,7 @@ con un aviso. El listener Kafka conserva el flujo explícito preexistente hacia
 
 **No hace actualmente:**
 
-- No busca ni verifica información en sistemas o fuentes externas.
+- No verifica que los candidatos encontrados sean hallazgos financieros.
 - El flujo autónomo no guarda fuentes/hallazgos ni estado de idempotencia.
 - El flujo explícito sí persiste resultados de investigación mediante el
   contrato `discoveryResults` de `manageDatabase`; no es persistencia de fuentes.
@@ -50,9 +51,9 @@ con un aviso. El listener Kafka conserva el flujo explícito preexistente hacia
 ## Flujos de procesamiento
 
 ```text
-Scheduler -> AutonomousDiscoveryService
-    -> DiscoveryProvider -> DiscoveryEvaluator -> DiscoveryFindingRepository
-       (puertos internos, sin adaptadores configurados; ejecución omitida)
+DISCOVER_SCHEDULE_FIXED_DELAY_MS -> DiscoveryScheduler
+    -> GET webSearch /api/v1/search?q=...&limit=...
+    -> clasificación local por palabras clave -> JSON provisional en logs
 
 Kafka topic -> DiscoveryRequestListener -> DiscoveryWorkflow
     -> engineBroker POST /api/v1/research
@@ -60,10 +61,20 @@ Kafka topic -> DiscoveryRequestListener -> DiscoveryWorkflow
     -> DiscoveryResponsePublisher (si responseRequired=true)
 ```
 
-El scheduler construye `DiscoveryCriteria` desde la configuración. Si no existen
-proveedores, evaluador o repositorio de hallazgos, el caso autónomo falla con un
-estado de configuración explícito y el scheduler lo registra como omitido; no
-llama a `engineBroker` ni envía registros a `manageDatabase`.
+Las consultas genéricas se mantienen en `DiscoveryQueries` para poder ajustar
+fácilmente los términos. El cliente usa el contrato vigente de `webSearch`:
+`GET /api/v1/search?q=<texto>&limit=<opcional>`, respuesta
+`{"results":[{"site":"...","reason":"...","details":"...","risks":[]}]}`.
+El servidor busca en el índice OpenSearch existente; el scheduler espera cada
+respuesta antes de procesarla. No llama a Tavily ni a `engineBroker`, y no
+persiste en `manageDatabase`.
+
+La clasificación compara palabras clave con `reason` y `details`. La categoría
+y los subtipos solo representan términos observados en esos campos; no acreditan
+la naturaleza ni fiabilidad de la fuente. `webSearch` no devuelve fecha de
+publicación, por lo que `publishedAt` queda `null`; `observedAt` es la hora local
+de consulta. La extracción de tickers/ISIN/LEI requiere etiquetas explícitas y
+no valida los identificadores.
 
 El listener explícito Kafka conserva su flujo existente: recibe y valida
 `DiscoveryTaskEnvelope`, mapea la tarea a `engineBroker`, persiste el resultado
@@ -279,12 +290,13 @@ persistencia de hallazgos o cambiar el canal de solicitudes explícitas.
 
 ## Integración actual
 
-La planificación autónoma usa `DISCOVER_RESEARCH_MARKET`,
-`DISCOVER_RESEARCH_INSTRUMENT`, `DISCOVER_RESEARCH_OBJECTIVE` y
-`DISCOVER_SCHEDULE_FIXED_DELAY_MS`. Invoca `AutonomousDiscoveryService`, que
-requiere puertos internos de proveedor, evaluación y repositorio. Como no hay
-implementaciones concretas disponibles, la ejecución se omite de forma explícita
-y no accede a sistemas externos.
+La búsqueda periódica usa `DISCOVER_WEBSEARCH_BASE_URL`,
+`DISCOVER_WEBSEARCH_TIMEOUT`, `DISCOVER_SEARCH_RESULTS_PER_QUERY` y el intervalo
+`DISCOVER_SCHEDULE_FIXED_DELAY_MS`. La URL por defecto apunta a
+`http://127.0.0.1:8093`; si los servicios corren en contenedores o hosts
+distintos, debe configurarse una dirección alcanzable desde discoverSystem.
+Las consultas se definen en `DiscoveryQueries`; los JSON provisionales se
+imprimen en logs y no se persisten.
 
 El listener Kafka de tareas explícitas conserva el flujo heredado:
 `DiscoveryWorkflow` invoca el contrato existente `POST /api/v1/research` y

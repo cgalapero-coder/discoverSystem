@@ -1,21 +1,22 @@
 # discoverSystem
 
-`discoverSystem` separa dos flujos: un scheduler autónomo y un listener Kafka
-para solicitudes explícitas. El scheduler usa un caso de uso propio y **no llama
-a `engineBroker`**; no hay proveedores concretos configurados todavía, por lo que
-cada ejecución se registra como omitida hasta que se definan. El listener Kafka
-conserva el flujo explícito existente hacia `engineBroker` y la persistencia del
-resultado de investigación en `discoveryResults`. Ese listener es una interfaz
-heredada, no el flujo REST BI→`engineBroker`; este workspace no contiene el
-código BI que permitiría confirmar o migrar su caller.
+`discoverSystem` separa dos flujos: un scheduler de descubrimiento y un listener
+Kafka para solicitudes explícitas. El scheduler consulta por REST el índice
+OpenSearch local expuesto por `webSearch` y **no llama a Tavily ni a
+`engineBroker`**; clasifica provisionalmente las páginas en `discoverSystem`,
+imprime JSON legible en los logs y no persiste los candidatos. El listener Kafka conserva el flujo
+explícito existente hacia `engineBroker` y la persistencia del resultado de
+investigación en `discoveryResults`. Ese listener es una interfaz heredada, no
+el flujo REST BI→`engineBroker`; este workspace no contiene el código BI que
+permitiría confirmar o migrar su caller.
 
 ## Flujo y contratos
 
 ```text
-Configuración de agenda -> DiscoveryScheduler
-  -> AutonomousDiscoveryService
-  -> DiscoveryProvider -> DiscoveryEvaluator -> DiscoveryFindingRepository
-     (puertos internos; no hay adaptadores configurados)
+DISCOVER_SCHEDULE_FIXED_DELAY_MS -> DiscoveryScheduler
+  -> GET webSearch /api/v1/search?q=...&limit=...
+  -> combina resultados por URL y clasifica evidencia localmente
+  -> JSON provisional legible en logs (sin persistencia)
 
 Kafka task topic -> DiscoveryRequestListener -> DiscoveryWorkflow
   -> engineBroker POST /api/v1/research
@@ -23,9 +24,14 @@ Kafka task topic -> DiscoveryRequestListener -> DiscoveryWorkflow
   -> respuesta al topic de discoverSystem (si responseRequired=true)
 ```
 
-La ejecución autónoma actualmente se omite con un aviso claro porque no existe
-ningún proveedor, evaluador ni repositorio concreto de hallazgos. No consulta
-fuentes ni guarda resultados inventados.
+La búsqueda usa tres consultas generales editables en
+`DiscoveryQueries`: instrumentos financieros, recomendaciones de inversión y
+noticias económicas. No están limitadas a una región, empresa ni ticker. Cada
+consulta solicita hasta `DISCOVER_SEARCH_RESULTS_PER_QUERY` (1–20; default 5)
+resultados. `webSearch` consulta su índice local OpenSearch, alimentado aparte
+por Nutch; no es una búsqueda web en vivo. Las clasificaciones son coincidencias
+de palabras clave sobre título y extracto, siempre marcadas como provisionales y
+no verificadas. No se ejecutan recomendaciones financieras ni crawling.
 
 La API de `engineBroker` requiere `market`, `instrument`, `objective` y
 `simulation=true`; admite `userId` y `userRole` opcionales. En tareas Kafka,
@@ -33,9 +39,10 @@ La API de `engineBroker` requiere `market`, `instrument`, `objective` y
 tareas incompatibles se registran como `REJECTED` con
 `UNSUPPORTED_RESEARCH_REQUEST`, sin inventar datos.
 
-La planificación se repite con el intervalo configurado y entrega mercado,
-instrumento y objetivo al caso de uso autónomo. El listener explícito usa
-separadamente el flujo anterior. Las solicitudes explícitas llevan `instanceId`,
+La búsqueda se repite con el intervalo configurado y registra un JSON
+provisional por página, agrupado por URL. El listener explícito mantiene
+separadamente el flujo anterior. Las solicitudes
+explícitas llevan `instanceId`,
 `profile`, `configVersion`, `taskId` y `correlationId`. Se espera la respuesta de `engineBroker` y de
 `manageDatabase` hasta sus timeouts configurados. No se reintenta HTTP
 automáticamente: una tarea Kafka puede reintentarse según la configuración del
@@ -70,7 +77,9 @@ la misma clave que `DISCOVER_INSTANCE_SIGNING_KEY`.
 | `ENGINEBROKER_TIMEOUT` | Sí | Timeout de conexión/llamada HTTP. |
 | `MANAGEDATABASE_SEND_TIMEOUT`, `MANAGEDATABASE_RESPONSE_TIMEOUT` | Sí | Timeouts de envío y respuesta Kafka a manageDatabase. |
 | `DISCOVER_INSTANCE_SIGNING_KEY` | Sí | Clave HMAC secreta de esta instancia, mínimo 32 bytes. |
-| `DISCOVER_RESEARCH_MARKET`, `DISCOVER_RESEARCH_INSTRUMENT`, `DISCOVER_RESEARCH_OBJECTIVE` | Sí | Criterios de la agenda autónoma; no se envían a engineBroker mientras no haya un proveedor configurado. |
+| `DISCOVER_WEBSEARCH_BASE_URL` | No | Base URL de `webSearch`; default `http://127.0.0.1:8093`. En contenedores debe ser una dirección alcanzable desde discoverSystem. |
+| `DISCOVER_WEBSEARCH_TIMEOUT` | No | Timeout por consulta HTTP; default `10s`, formato de duración Spring. |
+| `DISCOVER_SEARCH_RESULTS_PER_QUERY` | No | Límite por consulta (1–20; default 5), acorde al límite configurado en webSearch. |
 | `DISCOVER_SCHEDULE_FIXED_DELAY_MS` | Sí | Intervalo entre ejecuciones periódicas, en milisegundos. |
 | `DISCOVER_SOURCE_CAPABILITY` | No | Metadato de la capacidad controlada actual; default `controlled`. |
 | `DISCOVER_MAX_EVIDENCE_ITEMS` | No | Límite configurado de evidencias; default `100` (el corte actual no lo consume). |
@@ -81,6 +90,11 @@ cada `instanceId` a su clave HMAC. Las credenciales y claves se proporcionan
 externamente y no se registran. Las variables Kafka/MongoDB ya existentes en
 manageDatabase y las variables de servicio de engineBroker se mantienen según
 sus respectivos READMEs.
+
+Arranca `webSearch` y su índice OpenSearch/Nutch según su README. Su API actual
+es `GET /api/v1/search?q=<texto>&limit=<opcional>` y responde con `results[]`
+que contienen `site`, `reason`, `details` y `risks`. Confirma la URL en
+**Run/Debug Configuration → Environment variables** de IntelliJ.
 
 ## macOS/Linux
 
@@ -119,10 +133,10 @@ instancia con las mismas claves autorizadas configuradas en
 bash ./mvnw test
 ```
 
-Las pruebas unitarias no requieren Kafka, MongoDB, engineBroker ni Ollama. El
-servicio autónomo no tiene proveedores configurados y no consulta fuentes
-externas. El flujo explícito de investigación usa `engineBroker` en modo
-simulación. El resultado persistido refleja esa respuesta, no una oportunidad
-verificada ni una acción financiera. Para ver los bloqueos concretos de
-proveedores, evaluación, persistencia de hallazgos y flujo BI, consulta
+Las pruebas unitarias no requieren Kafka, MongoDB, engineBroker ni Tavily:
+verifican el contrato REST de `webSearch` contra un servidor HTTP local. Para
+observar los resultados del índice real, arranca `webSearch` y `discoverSystem`.
+Los mensajes `Provisional discovery page` contienen JSON creado por
+`discoverSystem` a partir de los campos que devuelve `webSearch`. Para los
+bloqueos de persistencia e integración BI, consulta
 [`doc/context/PENDIENTES_DESCUBRIMIENTO.md`](doc/context/PENDIENTES_DESCUBRIMIENTO.md).

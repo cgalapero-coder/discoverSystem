@@ -28,10 +28,11 @@ app:
     config-version: ${DISCOVER_CONFIG_VERSION}
     source-capability: ${DISCOVER_SOURCE_CAPABILITY:controlled}
     max-evidence-items: ${DISCOVER_MAX_EVIDENCE_ITEMS:100}
+    search:
+      web-search-base-url: ${DISCOVER_WEBSEARCH_BASE_URL:http://127.0.0.1:8093}
+      timeout: ${DISCOVER_WEBSEARCH_TIMEOUT:10s}
+      results-per-query: ${DISCOVER_SEARCH_RESULTS_PER_QUERY:5}
     schedule:
-      market: ${DISCOVER_RESEARCH_MARKET}
-      instrument: ${DISCOVER_RESEARCH_INSTRUMENT}
-      objective: ${DISCOVER_RESEARCH_OBJECTIVE}
       fixed-delay-ms: ${DISCOVER_SCHEDULE_FIXED_DELAY_MS}
   integration:
     engine-broker-base-url: ${ENGINEBROKER_BASE_URL}

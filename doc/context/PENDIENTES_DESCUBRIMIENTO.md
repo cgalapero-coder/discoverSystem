@@ -7,43 +7,73 @@ local de `discoverSystem` y, donde se indica, de los repositorios vecinos
 
 ## Estado implementado
 
-- `DiscoveryScheduler` invoca `AutonomousDiscoveryUseCase` con mercado,
-  instrumento y objetivo configurados. No invoca `engineBroker`.
-- `AutonomousDiscoveryService` define el pipeline interno:
-  `DiscoveryProvider` → `DiscoveryEvaluator` → `DiscoveryFindingRepository`.
-- No se añadió ningún proveedor, regla de evaluación ni adaptador de persistencia
-  ficticio. Si falta una de esas piezas, la ejecución no se declara exitosa; el
-  scheduler registra la ejecución como omitida o fallida.
+- `DiscoveryScheduler` consulta por REST síncrono a `webSearch` tres búsquedas
+  generales declaradas en `DiscoveryQueries`. No invoca Tavily ni
+  `engineBroker`.
+- El pipeline anterior `AutonomousDiscoveryService` y los puertos
+  `DiscoveryProvider` → `DiscoveryEvaluator` → `DiscoveryFindingRepository`
+  siguen separados; el scheduler de esta prueba de concepto no los utiliza.
+- Los resultados `webSearch` se agrupan por URL y se clasifican en
+  `discoverSystem` a partir de palabras clave observadas en título/fragmento.
+  Una página puede tener múltiples categorías. El JSON provisional se imprime
+  de forma legible, no se persiste.
+- Cada clasificación se marca no verificada; los extractos y query sirven como
+  evidencia textual. No se asigna confianza ni se afirma fiabilidad.
 - El producer Kafka personalizado se crea desde `KafkaProperties`, para heredar
   `spring.kafka.properties` junto con las propiedades del producer. Así, la
   configuración SASL de `application.yml` llega también al productor, no solo a
   consumidores configurados por Spring Boot.
-- Las pruebas unitarias verifican que el scheduler usa el caso de uso autónomo,
-  que las ejecuciones sin configuración se registran como omitidas y los errores
-  como fallidos (nunca como completados), y que el producer hereda las
+- Las pruebas unitarias verifican el logging del scheduler, el contrato HTTP de
+  `webSearch` contra un servidor local y que el producer hereda las
   propiedades SASL de `KafkaProperties`.
 - El flujo separado de solicitudes Kafka existentes se conserva por ahora:
   `DiscoveryRequestListener` → `DiscoveryWorkflow` → REST `engineBroker` →
   `manageDatabase.discoveryResults`. No lo invoca el scheduler.
 
-## Información que falta para proveedores
+## Contrato de búsqueda integrado
 
-No existe una implementación `DiscoveryProvider` en `discoverSystem`. El
-adaptador de fuentes encontrado en `engineBroker` se llama
-`NoExternalResearchSourceAdapter` y devuelve una lista vacía. Para añadir un
-proveedor real hay que decidir y documentar:
+Se inspeccionó el `SearchController` real de `webSearch`. Su contrato es
+`GET /api/v1/search?q=<texto>&limit=<opcional>` y devuelve
+`{"results":[{"site":"...","reason":"...","details":"...","risks":[]}]}`.
+`reason` contiene el título disponible en texto descriptivo y `details` el
+extracto indexado. `WebSearchRestClient` espera sincrónicamente el HTTP, usa el
+límite configurado y falla explícitamente ante códigos HTTP no 2xx, timeout o
+respuesta inválida.
 
-1. Proveedor(es) aprobados, endpoint/base URL, versión y operación de consulta.
-2. Esquema de request/response, identificador estable de fuente y paginación.
-3. Autenticación, ubicación/rotación de credenciales y permisos de red.
-4. Cuotas, rate limit, timeouts, reintentos, caché y tratamiento de errores.
-5. Requisitos de procedencia, licencia, retención y datos personales.
-6. Cómo mapear cada respuesta al modelo interno de `DiscoveredSource` y
-   `DiscoveryFinding`.
+Las consultas genéricas están en `DiscoveryQueries`:
 
-No se deben reutilizar fuentes de `engineBroker` como proveedores de
-`discoverSystem` sin un contrato de integración que lo autorice. El adaptador
-actual de `engineBroker` tampoco obtiene evidencia externa.
+1. Instrumentos financieros: acciones, bonos, fondos y ETF.
+2. Recomendaciones de inversión publicadas.
+3. Noticias económicas.
+
+Los términos son editables en ese archivo; no incluyen mercado, ticker o región
+fija. Por cada query se solicitan hasta `DISCOVER_SEARCH_RESULTS_PER_QUERY`
+(1–20, default 5). El índice local solo puede devolver páginas previamente
+indexadas/crawleadas: la cobertura depende de las fuentes y configuración de
+Nutch/OpenSearch de `webSearch`, no equivale a una búsqueda web en vivo.
+
+`ProvisionalPageClassifier` combina resultados repetidos por URL y registra:
+URL, dominio, título extraído del `reason`, hora observada, categoría(s),
+subtipos detectados (incluido `OTHER` cuando se detectan instrumentos sin un
+subtipo conocido), extractos y queries. `publishedAt` es `null` porque el
+contrato no devuelve esa fecha. La extracción de entidades/identificadores
+reconoce solo etiquetas explícitas como `company:`, `ticker:`, `ISIN:` y `LEI:`;
+no valida sus valores. Mercado, región y periodo requieren etiquetas explícitas.
+Las categorías y preguntas sugeridas son provisionales/no verificadas; una
+coincidencia léxica no comprueba veracidad, vigencia ni credibilidad editorial.
+
+`DISCOVER_WEBSEARCH_BASE_URL` (default de YAML
+`http://127.0.0.1:8093`) debe apuntar a `webSearch`;
+`DISCOVER_WEBSEARCH_TIMEOUT` define el timeout HTTP (default `10s`) y
+`DISCOVER_SEARCH_RESULTS_PER_QUERY` el tope por query (default `5`). En Docker,
+`127.0.0.1` señala el propio contenedor: configura una URL alcanzable desde
+discoverSystem y haz que webSearch escuche en una interfaz accesible. En el
+workspace consultado, webSearch se vincula por defecto a `127.0.0.1:8093`,
+adecuado solo cuando ambos procesos comparten host.
+
+Las pruebas HTTP usan un servidor local; no verifican que webSearch/OpenSearch
+estén levantados ni que el índice tenga documentos. Para ver resultados reales
+del índice hay que arrancar ambos servicios y contar con páginas indexadas.
 
 ## Reglas de evaluación pendientes
 
@@ -62,10 +92,12 @@ El contrato vecino de `manageDatabase` confirma una colección específica
 requiere firma HMAC por instancia y trata como idempotente la repetición del
 mismo `id`/instancia/tarea/correlación.
 
-Ese contrato **no es un contrato de fuentes descubiertas o hallazgos**. No se
-debe reutilizar `discoveryResults` para enviar documentos con otra semántica. El
-puerto `DiscoveryFindingRepository` no tiene implementación. Antes de conectarlo
-a `manageDatabase` hace falta:
+Ese contrato **no es un contrato de fuentes descubiertas o hallazgos**. Aunque
+`discoveryResults` admite CRUD firmado, solo representa resultados de
+ejecuciones; no acepta la semántica ni el esquema de páginas candidatas. No se
+debe reutilizar para enviar documentos distintos. El puerto
+`DiscoveryFindingRepository` no tiene implementación. Antes de conectarlo a
+`manageDatabase` hace falta:
 
 1. Nombre de colección soportado y esquema/versionado de fuente y hallazgo.
 2. Operaciones de creación, consulta y actualización, con sus sobres Kafka y
@@ -74,6 +106,8 @@ a `manageDatabase` hace falta:
    del contrato.
 4. Semántica de actualización/retirada de hallazgos existentes.
 5. Regla de firma/autorización para esa colección y configuración de la clave.
+6. Cambios en `manageDatabase` para registrar la nueva colección/esquema,
+   validarlo por operación y exponer el contrato acordado.
 
 Hasta recibir esos datos, el scheduler no envía mensajes de fuentes/hallazgos a
 `manageDatabase`; tampoco se afirma deduplicación ni exactly-once para el nuevo
@@ -127,9 +161,12 @@ request/response usado por el flujo explícito actual; no es un proveedor de
 descubrimiento. El listener de solicitudes de `discoverSystem` es una entrada
 separada, no la entrada REST de BI.
 
-## Pruebas necesarias cuando lleguen los contratos
+## Pruebas y siguientes pasos
 
-- Pruebas de mapeo y errores por proveedor, incluyendo rate limits/timeouts.
+- Ejecutar contra `webSearch` y un índice real; ajustar queries y categorías
+  según la relevancia observada.
+- Añadir pruebas de integración para servicio no disponible, timeout, índice
+  vacío y disponibilidad/calidad de datos del entorno de prueba.
 - Pruebas de evaluación con criterios y ejemplos aceptados/rechazados aprobados.
 - Pruebas de persistencia con el contrato real de `manageDatabase`, firma y
   deduplicación concurrente.

@@ -1,15 +1,18 @@
 package com.gtech.automaticbroker.discoversystem.application;
 
-import static org.mockito.ArgumentMatchers.argThat;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.gtech.automaticbroker.discoversystem.config.ResearchScheduleProperties;
-import com.gtech.automaticbroker.discoversystem.domain.DiscoveryCriteria;
-import com.gtech.automaticbroker.discoversystem.domain.DiscoveryRunSummary;
-import org.junit.jupiter.api.extension.ExtendWith;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gtech.automaticbroker.discoversystem.integration.WebSearchRestClient;
+import com.gtech.automaticbroker.discoversystem.config.DiscoverySearchProperties;
+import com.gtech.automaticbroker.discoversystem.domain.PublicSearchResult;
+import java.net.URI;
+import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -17,50 +20,71 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 class DiscoverySchedulerTest {
 
     @Test
-    void invokesAutonomousUseCaseWithConfiguredCriteria() {
-        AutonomousDiscoveryUseCase autonomousDiscovery = mock(AutonomousDiscoveryUseCase.class);
-        org.mockito.Mockito.when(autonomousDiscovery.execute(org.mockito.ArgumentMatchers.any()))
-                .thenReturn(new DiscoveryRunSummary(1, 2, 1));
-        DiscoveryScheduler scheduler = new DiscoveryScheduler(
-                autonomousDiscovery,
-                new ResearchScheduleProperties("EU", "SAP", "Configured objective", 60_000));
+    void searchesEveryGeneralCategoryAndLogsProvisionalJson(CapturedOutput output) {
+        PublicSearchProvider provider = mock(PublicSearchProvider.class);
+        PublicSearchResult result = new PublicSearchResult(
+                URI.create("https://example.test/article"),
+                "Página indexada con el título: Global equity ETF investment recommendation",
+                "The fund is an ETF. An analyst recommendation discusses inflation.",
+                List.of());
+        when(provider.search("financial instruments stocks shares bonds funds ETFs", 4))
+                .thenReturn(List.of(result));
+        when(provider.search(
+                "published investment recommendations analyst ratings buy sell hold target price", 4))
+                .thenReturn(List.of(result));
+        when(provider.search(
+                "economic news inflation interest rates GDP unemployment central banks", 4))
+                .thenReturn(List.of(result));
+        DiscoveryScheduler scheduler = scheduler(provider, 4);
 
         scheduler.runScheduledDiscovery();
 
-        verify(autonomousDiscovery).execute(argThat(criteria ->
-                criteria.equals(new DiscoveryCriteria("EU", "SAP", "Configured objective"))));
+        assertThat(output)
+                .contains("Autonomous discovery started provider=webSearch queryCount=3")
+                .contains("\"categories\"")
+                .contains("FINANCIAL_INSTRUMENTS")
+                .contains("INVESTMENT_RECOMMENDATIONS")
+                .contains("ECONOMIC_NEWS")
+                .contains("\"observedAssetSubtypes\"")
+                .contains("\"classificationStatus\" : \"PROVISIONAL_KEYWORD_MATCH_UNVERIFIED\"")
+                .contains("webSearch local OpenSearch index")
+                .contains("Autonomous discovery completed provider=webSearch uniquePages=1");
     }
 
     @Test
-    void logsUnconfiguredPipelineAsSkipped(CapturedOutput output) {
-        AutonomousDiscoveryUseCase autonomousDiscovery = mock(AutonomousDiscoveryUseCase.class);
-        when(autonomousDiscovery.execute(org.mockito.ArgumentMatchers.any()))
-                .thenThrow(new AutonomousDiscoveryService.DiscoveryPipelineNotConfiguredException(
-                        "No discovery provider is configured"));
-        DiscoveryScheduler scheduler = new DiscoveryScheduler(
-                autonomousDiscovery,
-                new ResearchScheduleProperties("EU", "SAP", "Configured objective", 60_000));
+    void reportsEmptySearchAndDoesNotClaimPagesWereDiscovered(CapturedOutput output) {
+        PublicSearchProvider provider = mock(PublicSearchProvider.class);
+        when(provider.search(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of());
+        DiscoveryScheduler scheduler = scheduler(provider, 3);
 
         scheduler.runScheduledDiscovery();
 
-        org.assertj.core.api.Assertions.assertThat(output)
-                .contains("Scheduled discovery skipped: No discovery provider is configured")
-                .doesNotContain("Scheduled discovery completed");
+        assertThat(output)
+                .contains("Autonomous discovery found no results provider=webSearch")
+                .contains("Autonomous discovery completed provider=webSearch uniquePages=0");
     }
 
     @Test
-    void logsRuntimeFailureWithoutReportingSuccessfulDiscovery(CapturedOutput output) {
-        AutonomousDiscoveryUseCase autonomousDiscovery = mock(AutonomousDiscoveryUseCase.class);
-        when(autonomousDiscovery.execute(org.mockito.ArgumentMatchers.any()))
-                .thenThrow(new IllegalStateException("provider unavailable"));
-        DiscoveryScheduler scheduler = new DiscoveryScheduler(
-                autonomousDiscovery,
-                new ResearchScheduleProperties("EU", "SAP", "Configured objective", 60_000));
+    void reportsWebSearchFailures(CapturedOutput output) {
+        PublicSearchProvider provider = mock(PublicSearchProvider.class);
+        when(provider.search(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenThrow(new WebSearchRestClient.WebSearchException("webSearch unavailable"));
+        DiscoveryScheduler scheduler = scheduler(provider, 3);
 
         scheduler.runScheduledDiscovery();
 
-        org.assertj.core.api.Assertions.assertThat(output)
-                .contains("Scheduled discovery failed errorType=IllegalStateException")
-                .doesNotContain("Scheduled discovery completed");
+        assertThat(output)
+                .contains("Autonomous discovery failed provider=webSearch")
+                .doesNotContain("Autonomous discovery completed");
+    }
+
+    private DiscoveryScheduler scheduler(PublicSearchProvider provider, int resultsPerQuery) {
+        return new DiscoveryScheduler(
+                provider,
+                new DiscoverySearchProperties(
+                        URI.create("http://127.0.0.1:8093"), Duration.ofSeconds(2), resultsPerQuery),
+                new ProvisionalPageClassifier(new ObjectMapper()),
+                new ObjectMapper());
     }
 }

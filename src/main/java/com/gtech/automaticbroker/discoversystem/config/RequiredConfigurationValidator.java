@@ -28,9 +28,6 @@ public class RequiredConfigurationValidator {
             "MANAGEDATABASE_SEND_TIMEOUT",
             "MANAGEDATABASE_RESPONSE_TIMEOUT",
             "DISCOVER_INSTANCE_SIGNING_KEY",
-            "DISCOVER_RESEARCH_MARKET",
-            "DISCOVER_RESEARCH_INSTRUMENT",
-            "DISCOVER_RESEARCH_OBJECTIVE",
             "DISCOVER_SCHEDULE_FIXED_DELAY_MS"
     );
 
