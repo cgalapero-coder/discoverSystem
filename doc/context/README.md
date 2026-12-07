@@ -9,8 +9,9 @@ necesario para entender su propósito, operación, integración y límites.
 `discoverSystem` es un microservicio Java/Spring Boot con dos flujos separados:
 un scheduler de descubrimiento y un listener Kafka para tareas explícitas. El
 scheduler consulta por REST el índice local de `webSearch`, clasifica candidatos
-en este servicio y no llama a Tavily ni a `engineBroker`; no persiste candidatos
-ni realiza evaluación financiera. El listener Kafka conserva el flujo explícito preexistente hacia
+en este servicio y persiste fuentes provisionales por Kafka en
+`manageDatabase.discoveredSources`; no llama a Tavily ni a `engineBroker` ni
+realiza evaluación financiera. El listener Kafka conserva el flujo explícito preexistente hacia
 `engineBroker`, que registra sus resultados en `discoveryResults` de
 `manageDatabase`. No contiene lógica financiera ni acceso directo a MongoDB.
 
@@ -27,10 +28,10 @@ ni realiza evaluación financiera. El listener Kafka conserva el flujo explícit
 
 **Hace actualmente:**
 
-- Ejecuta tres consultas generales por REST contra `webSearch` y combina por URL
+- Ejecuta cuatro consultas generales por REST contra `webSearch` y combina por URL
   las respuestas que pertenecen a varias categorías.
-- Emite un JSON provisional por página, con evidencia y estado de clasificación
-  no verificado; el límite por consulta es configurable.
+- Emite y persiste un JSON provisional por página, con evidencia y estado de
+  clasificación no verificado; el límite por consulta es configurable.
 - Mantiene un listener Kafka explícito separado, que valida tareas y conserva
   el flujo de investigación REST y persistencia de resultados ya existente.
 - Publica una respuesta correlacionada para tareas Kafka cuando
@@ -40,9 +41,12 @@ ni realiza evaluación financiera. El listener Kafka conserva el flujo explícit
 **No hace actualmente:**
 
 - No verifica que los candidatos encontrados sean hallazgos financieros.
-- El flujo autónomo no guarda fuentes/hallazgos ni estado de idempotencia.
+- El flujo autónomo no evalúa la fiabilidad ni la calidad financiera de la
+  fuente; conserva cada URL canónica con un upsert idempotente.
 - El flujo explícito sí persiste resultados de investigación mediante el
   contrato `discoveryResults` de `manageDatabase`; no es persistencia de fuentes.
+- BI todavía no cuenta con una consulta/listado de `discoveredSources`; `GET_MANY`
+  no está implementado.
 - No garantiza procesamiento exactly-once ni evita duplicados de negocio.
 - No expone una API HTTP. Aunque incluye Actuator y configura sus endpoints, el
   proyecto no incluye un starter web para servirlos por HTTP.
@@ -52,8 +56,8 @@ ni realiza evaluación financiera. El listener Kafka conserva el flujo explícit
 
 ```text
 DISCOVER_SCHEDULE_FIXED_DELAY_MS -> DiscoveryScheduler
-    -> GET webSearch /api/v1/search?q=...&limit=...
-    -> clasificación local por palabras clave -> JSON provisional en logs
+    -> GET webSearch /api/v1/search?q=...&limit=...&requiredTitleAny=...&requiredAny=...
+    -> agrupa URL canónica -> clasificación local -> Kafka UPSERT discoveredSources
 
 Kafka topic -> DiscoveryRequestListener -> DiscoveryWorkflow
     -> engineBroker POST /api/v1/research
@@ -61,13 +65,17 @@ Kafka topic -> DiscoveryRequestListener -> DiscoveryWorkflow
     -> DiscoveryResponsePublisher (si responseRequired=true)
 ```
 
-Las consultas genéricas se mantienen en `DiscoveryQueries` para poder ajustar
-fácilmente los términos. El cliente usa el contrato vigente de `webSearch`:
-`GET /api/v1/search?q=<texto>&limit=<opcional>`, respuesta
+Las consultas se mantienen en `DiscoveryQueries`. Cada búsqueda automática añade
+parámetros `requiredTitleAny` y `requiredAny` repetidos. El primero exige una
+alternativa en el título; el segundo una alternativa en título o contenido. Todos
+los grupos deben coincidir; `q` aporta relevancia adicional.
+El contrato de `webSearch` mantiene
+`GET /api/v1/search?q=<texto>&limit=<opcional>` como búsqueda normal, respuesta
 `{"results":[{"site":"...","reason":"...","details":"...","risks":[]}]}`.
 El servidor busca en el índice OpenSearch existente; el scheduler espera cada
-respuesta antes de procesarla. No llama a Tavily ni a `engineBroker`, y no
-persiste en `manageDatabase`.
+respuesta antes de procesarla. No llama a Tavily ni a `engineBroker`. Persiste
+el snapshot más reciente en `manageDatabase.discoveredSources` con `UPSERT`
+firmado, conservando el bloque reservado a BI.
 
 La clasificación compara palabras clave con `reason` y `details`. La categoría
 y los subtipos solo representan términos observados en esos campos; no acreditan
@@ -285,8 +293,8 @@ doc/context/         # documentación de contexto exportable
 ## Decisiones pendientes y evolución
 
 Consulta [`PENDIENTES_DESCUBRIMIENTO.md`](PENDIENTES_DESCUBRIMIENTO.md) para los
-contratos faltantes y las decisiones necesarias antes de añadir proveedores,
-persistencia de hallazgos o cambiar el canal de solicitudes explícitas.
+límites actuales y el trabajo pendiente para lectura desde BI, mejor evaluación
+de fuentes y evolución del canal de solicitudes explícitas.
 
 ## Integración actual
 
@@ -296,7 +304,8 @@ La búsqueda periódica usa `DISCOVER_WEBSEARCH_BASE_URL`,
 `http://127.0.0.1:8093`; si los servicios corren en contenedores o hosts
 distintos, debe configurarse una dirección alcanzable desde discoverSystem.
 Las consultas se definen en `DiscoveryQueries`; los JSON provisionales se
-imprimen en logs y no se persisten.
+imprimen en logs y se guardan como snapshot en `discoveredSources` mediante el
+tópico de entrada y la operación `UPSERT` de `manageDatabase`.
 
 El listener Kafka de tareas explícitas conserva el flujo heredado:
 `DiscoveryWorkflow` invoca el contrato existente `POST /api/v1/research` y
@@ -315,8 +324,8 @@ Para el flujo explícito, la entrega sigue siendo al menos una vez: el registro
 tiene ID estable por instancia/tarea, pero una reentrega puede repetir la llamada
 HTTP antes de confirmar la persistencia. No se afirma exactly-once. El
 planificador corre por proceso; despliega una sola réplica planificadora por
-`instanceId` hasta contar con un mecanismo de liderazgo distribuido. La
-persistencia de hallazgos autónomos no está implementada.
+`instanceId` hasta contar con un mecanismo de liderazgo distribuido. El upsert
+evita duplicados de fuente; no guarda una cola durable de reintentos.
 
 ## Referencias en el código
 

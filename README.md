@@ -1,22 +1,22 @@
 # discoverSystem
 
-`discoverSystem` separa dos flujos: un scheduler de descubrimiento y un listener
-Kafka para solicitudes explícitas. El scheduler consulta por REST el índice
-OpenSearch local expuesto por `webSearch` y **no llama a Tavily ni a
-`engineBroker`**; clasifica provisionalmente las páginas en `discoverSystem`,
-imprime JSON legible en los logs y no persiste los candidatos. El listener Kafka conserva el flujo
-explícito existente hacia `engineBroker` y la persistencia del resultado de
-investigación en `discoveryResults`. Ese listener es una interfaz heredada, no
-el flujo REST BI→`engineBroker`; este workspace no contiene el código BI que
-permitiría confirmar o migrar su caller.
+`discoverSystem` separa dos flujos: un scheduler autónomo y un listener Kafka
+para solicitudes explícitas. El scheduler consulta por REST el índice local
+OpenSearch expuesto por `webSearch`, agrupa páginas por URL canónica, las
+clasifica provisionalmente y envía cada fuente a `manageDatabase` mediante un
+`UPSERT` firmado por Kafka a `discoveredSources`. No llama a Tavily ni a
+`engineBroker`. El listener Kafka conserva el flujo explícito hacia
+`engineBroker` y la persistencia del resultado en `discoveryResults`. Ese
+listener es una interfaz heredada, distinta del flujo previsto BI→`engineBroker`.
 
 ## Flujo y contratos
 
 ```text
 DISCOVER_SCHEDULE_FIXED_DELAY_MS -> DiscoveryScheduler
-  -> GET webSearch /api/v1/search?q=...&limit=...
-  -> combina resultados por URL y clasifica evidencia localmente
-  -> JSON provisional legible en logs (sin persistencia)
+  -> GET webSearch /api/v1/search?q=...&limit=...&requiredTitleAny=...&requiredAny=...&requiredUrlAny=...
+  -> combina resultados por URL canónica y clasifica evidencia localmente
+  -> Kafka UPSERT manageDatabase / discoveredSources (firma HMAC)
+  -> log JSON provisional y confirmación de persistencia
 
 Kafka task topic -> DiscoveryRequestListener -> DiscoveryWorkflow
   -> engineBroker POST /api/v1/research
@@ -24,14 +24,34 @@ Kafka task topic -> DiscoveryRequestListener -> DiscoveryWorkflow
   -> respuesta al topic de discoverSystem (si responseRequired=true)
 ```
 
-La búsqueda usa tres consultas generales editables en
-`DiscoveryQueries`: instrumentos financieros, recomendaciones de inversión y
-noticias económicas. No están limitadas a una región, empresa ni ticker. Cada
-consulta solicita hasta `DISCOVER_SEARCH_RESULTS_PER_QUERY` (1–20; default 5)
+La búsqueda usa cinco consultas editables en
+`DiscoveryQueries`: búsqueda general de instrumentos financieros, catálogos
+estructurados de instrumentos financieros, recomendaciones de inversión, datos
+e indicadores económicos y noticias económicas. La consulta de catálogos exige
+señales de URL propias de listados de instrumentos y coincidencias en las columnas
+`ISIN`, `Symbol` y `Last Price`; no depende del título porque las descargas de datos
+pueden no tenerlo. Las dos búsquedas económicas
+comparten señales del tema en el título. La consulta de datos exige además un
+contexto de datos. La de noticias exige una señal económica en el título y contexto informativo en
+el título o contenido, con frases específicas como `press release`, `policy
+decision` o `FOMC statement`; evita usar palabras sueltas como `statement` que
+pueden aparecer en páginas de datos.
+Basta con una alternativa dentro de cada grupo. `q` aporta relevancia
+adicional. No están limitadas a una región, empresa ni ticker. Cada consulta solicita hasta `DISCOVER_SEARCH_RESULTS_PER_QUERY` (1–20; default 5)
 resultados. `webSearch` consulta su índice local OpenSearch, alimentado aparte
-por Nutch; no es una búsqueda web en vivo. Las clasificaciones son coincidencias
-de palabras clave sobre título y extracto, siempre marcadas como provisionales y
-no verificadas. No se ejecutan recomendaciones financieras ni crawling.
+por Nutch; no es una búsqueda web en vivo. La categoría se limita a la búsqueda
+que encontró la página y se apoya en palabras clave del título y extracto. Las
+clasificaciones siguen siendo provisionales y no verificadas. No se ejecutan recomendaciones financieras ni crawling.
+
+Para `FINANCIAL_INSTRUMENTS`, las palabras que justifican la categoría y los
+subtipos se comprueban solo contra el título y la ruta URL. Así el menú global
+repetido en los extractos no convierte, por ejemplo, una página de ETF en una
+página de acciones y bonos. El candidato incluye `pageType` (por ejemplo,
+`ASSET_LISTING`) y `pageTypeEvidence`; ambos son coincidencias de patrones no
+verificadas. `observedAssetSubtypes` representa tipos probables, no instrumentos
+individuales. `instrumentDetectionStatus` indica cuando no se hallaron
+identificadores etiquetados. El extracto y `evidence` conservan el contenido
+original de `webSearch` para que BI pueda revisarlo.
 
 La API de `engineBroker` requiere `market`, `instrument`, `objective` y
 `simulation=true`; admite `userId` y `userRole` opcionales. En tareas Kafka,
@@ -39,8 +59,9 @@ La API de `engineBroker` requiere `market`, `instrument`, `objective` y
 tareas incompatibles se registran como `REJECTED` con
 `UNSUPPORTED_RESEARCH_REQUEST`, sin inventar datos.
 
-La búsqueda se repite con el intervalo configurado y registra un JSON
-provisional por página, agrupado por URL. El listener explícito mantiene
+La búsqueda se repite con el intervalo configurado, registra un JSON
+provisional por página y confirma cada upsert de fuente. Si un upsert falla,
+registra el error y continúa con las demás páginas. El listener explícito mantiene
 separadamente el flujo anterior. Las solicitudes
 explícitas llevan `instanceId`,
 `profile`, `configVersion`, `taskId` y `correlationId`. Se espera la respuesta de `engineBroker` y de
@@ -92,8 +113,10 @@ manageDatabase y las variables de servicio de engineBroker se mantienen según
 sus respectivos READMEs.
 
 Arranca `webSearch` y su índice OpenSearch/Nutch según su README. Su API actual
-es `GET /api/v1/search?q=<texto>&limit=<opcional>` y responde con `results[]`
-que contienen `site`, `reason`, `details` y `risks`. Confirma la URL en
+es `GET /api/v1/search?q=<texto>&limit=<opcional>`; `discoverSystem` puede añadir
+parámetros repetidos `requiredTitleAny`, `requiredAny` y `requiredUrlAny` para aplicar
+grupos sobre el título, el contenido y la URL. Responde con
+`results[]` que contienen `site`, `reason`, `details` y `risks`. Confirma la URL en
 **Run/Debug Configuration → Environment variables** de IntelliJ.
 
 ## macOS/Linux

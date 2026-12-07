@@ -45,7 +45,12 @@ public class WebSearchRestClient implements PublicSearchProvider {
     }
 
     @Override
-    public List<PublicSearchResult> search(String query, int maxResults) {
+    public List<PublicSearchResult> search(
+            String query,
+            List<List<String>> requiredTitleAnyGroups,
+            List<List<String>> requiredAnyGroups,
+            List<List<String>> requiredUrlAnyGroups,
+            int maxResults) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("webSearch query must not be blank");
         }
@@ -56,7 +61,7 @@ public class WebSearchRestClient implements PublicSearchProvider {
             throw new IllegalArgumentException("webSearch result limit must be between 1 and 20");
         }
 
-        URI endpoint = endpoint(query, maxResults);
+        URI endpoint = endpoint(query, requiredTitleAnyGroups, requiredAnyGroups, requiredUrlAnyGroups, maxResults);
         HttpRequest request = HttpRequest.newBuilder(endpoint)
                 .timeout(properties.timeout())
                 .header("Accept", "application/json")
@@ -78,10 +83,26 @@ public class WebSearchRestClient implements PublicSearchProvider {
         }
     }
 
-    private URI endpoint(String query, int maxResults) {
+    private URI endpoint(
+            String query, List<List<String>> requiredTitleAnyGroups,
+            List<List<String>> requiredAnyGroups,
+            List<List<String>> requiredUrlAnyGroups,
+            int maxResults) {
         String base = properties.webSearchBaseUrl().toString().replaceAll("/+$", "");
         String encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8);
-        return URI.create(base + SEARCH_PATH + "?q=" + encodedQuery + "&limit=" + maxResults);
+        StringBuilder endpoint = new StringBuilder(
+                base + SEARCH_PATH + "?q=" + encodedQuery + "&limit=" + maxResults);
+        appendGroups(endpoint, "requiredTitleAny", requiredTitleAnyGroups);
+        appendGroups(endpoint, "requiredAny", requiredAnyGroups);
+        appendGroups(endpoint, "requiredUrlAny", requiredUrlAnyGroups);
+        return URI.create(endpoint.toString());
+    }
+
+    private void appendGroups(StringBuilder endpoint, String parameter, List<List<String>> groups) {
+        for (List<String> group : groups) {
+            endpoint.append("&").append(parameter).append("=")
+                    .append(URLEncoder.encode(String.join("|", group), StandardCharsets.UTF_8));
+        }
     }
 
     private List<PublicSearchResult> parseResponse(String body, int maxResults) {

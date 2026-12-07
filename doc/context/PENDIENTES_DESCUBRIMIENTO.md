@@ -7,16 +7,16 @@ local de `discoverSystem` y, donde se indica, de los repositorios vecinos
 
 ## Estado implementado
 
-- `DiscoveryScheduler` consulta por REST síncrono a `webSearch` tres búsquedas
+- `DiscoveryScheduler` consulta por REST síncrono a `webSearch` cuatro búsquedas
   generales declaradas en `DiscoveryQueries`. No invoca Tavily ni
   `engineBroker`.
 - El pipeline anterior `AutonomousDiscoveryService` y los puertos
   `DiscoveryProvider` → `DiscoveryEvaluator` → `DiscoveryFindingRepository`
   siguen separados; el scheduler de esta prueba de concepto no los utiliza.
-- Los resultados `webSearch` se agrupan por URL y se clasifican en
+- Los resultados `webSearch` se agrupan por URL canónica y se clasifican en
   `discoverSystem` a partir de palabras clave observadas en título/fragmento.
-  Una página puede tener múltiples categorías. El JSON provisional se imprime
-  de forma legible, no se persiste.
+  Una página puede tener múltiples categorías. El candidato se imprime en logs
+  y se persiste mediante `UPSERT` firmado en `manageDatabase.discoveredSources`.
 - Cada clasificación se marca no verificada; los extractos y query sirven como
   evidencia textual. No se asigna confianza ni se afirma fiabilidad.
 - El producer Kafka personalizado se crea desde `KafkaProperties`, para heredar
@@ -32,8 +32,10 @@ local de `discoverSystem` y, donde se indica, de los repositorios vecinos
 
 ## Contrato de búsqueda integrado
 
-Se inspeccionó el `SearchController` real de `webSearch`. Su contrato es
-`GET /api/v1/search?q=<texto>&limit=<opcional>` y devuelve
+Se inspeccionó el `SearchController` real de `webSearch`. Su contrato admite
+`GET /api/v1/search?q=<texto>&limit=<opcional>` y grupos opcionales repetidos
+`requiredTitleAny` (deben coincidir en el título) y `requiredAny` (coinciden en
+título o contenido); devuelve
 `{"results":[{"site":"...","reason":"...","details":"...","risks":[]}]}`.
 `reason` contiene el título disponible en texto descriptivo y `details` el
 extracto indexado. `WebSearchRestClient` espera sincrónicamente el HTTP, usa el
@@ -44,10 +46,15 @@ Las consultas genéricas están en `DiscoveryQueries`:
 
 1. Instrumentos financieros: acciones, bonos, fondos y ETF.
 2. Recomendaciones de inversión publicadas.
-3. Noticias económicas.
+3. Datos e indicadores económicos.
+4. Noticias económicas, con una señal económica en el título y frases
+   informativas específicas (por ejemplo, `press release` o `FOMC statement`)
+   en título o contenido.
 
-Los términos son editables en ese archivo; no incluyen mercado, ticker o región
-fija. Por cada query se solicitan hasta `DISCOVER_SEARCH_RESULTS_PER_QUERY`
+Los términos y los grupos de búsqueda son editables en ese archivo; cada grupo
+temático debe coincidir en el título, el grupo contextual puede coincidir en el
+título o el contenido, y basta una alternativa dentro de cada grupo. No incluyen mercado,
+ticker o región fija. Por cada query se solicitan hasta `DISCOVER_SEARCH_RESULTS_PER_QUERY`
 (1–20, default 5). El índice local solo puede devolver páginas previamente
 indexadas/crawleadas: la cobertura depende de las fuentes y configuración de
 Nutch/OpenSearch de `webSearch`, no equivale a una búsqueda web en vivo.
@@ -61,6 +68,17 @@ reconoce solo etiquetas explícitas como `company:`, `ticker:`, `ISIN:` y `LEI:`
 no valida sus valores. Mercado, región y periodo requieren etiquetas explícitas.
 Las categorías y preguntas sugeridas son provisionales/no verificadas; una
 coincidencia léxica no comprueba veracidad, vigencia ni credibilidad editorial.
+
+**Ajuste de precisión:** en `FINANCIAL_INSTRUMENTS`, los términos que justifican
+categoría y subtipo se buscan en título y ruta URL, no en todo el extracto, para
+reducir falsos positivos causados por menús globales (por ejemplo, acciones y
+bonos listados en la navegación de una página de ETF). El documento añade
+`pageType`, `pageTypeStatus` y `pageTypeEvidence` para distinguir páginas de
+listado, páginas de producto, noticias, recomendaciones y datos económicos.
+Estas señales siguen siendo heurísticas no verificadas. `observedAssetSubtypes`
+continúa indicando tipos candidatos; `instrumentDetectionStatus` señala si se
+hallaron identificadores explícitos de instrumentos. Ninguno de estos campos
+confirma que el contenido indexado incluya filas o datos de activos concretos.
 
 `DISCOVER_WEBSEARCH_BASE_URL` (default de YAML
 `http://127.0.0.1:8093`) debe apuntar a `webSearch`;
@@ -83,35 +101,33 @@ prioridad; fuentes de evidencia suficientes; y el procedimiento para actualizar
 o retirar hallazgos obsoletos. No hay comportamiento de evaluación productivo
 implementado.
 
-## Persistencia e idempotencia pendientes
+## Persistencia de fuentes e idempotencia
 
-El contrato vecino de `manageDatabase` confirma una colección específica
-`discoveryResults`, cuyo documento almacena resultados de ejecución:
-`id`, `instanceId`, `taskId`, `correlationId`, `profile`, `contractVersion`,
-`configVersion`, `status`, errores, `result` y `occurredAt`. La operación `CREATE`
-requiere firma HMAC por instancia y trata como idempotente la repetición del
-mismo `id`/instancia/tarea/correlación.
+El contrato v1 de fuentes está implementado en la colección dedicada
+`manageDatabase.discoveredSources`; `discoveryResults` sigue reservado para
+resultados del flujo explícito Kafka→engineBroker.
 
-Ese contrato **no es un contrato de fuentes descubiertas o hallazgos**. Aunque
-`discoveryResults` admite CRUD firmado, solo representa resultados de
-ejecuciones; no acepta la semántica ni el esquema de páginas candidatas. No se
-debe reutilizar para enviar documentos distintos. El puerto
-`DiscoveryFindingRepository` no tiene implementación. Antes de conectarlo a
-`manageDatabase` hace falta:
+- La identidad es `sourceKey`, igual a `canonicalUrl` normalizada: HTTP(S),
+  host en minúsculas, sin fragmento, sin puerto por defecto, sin barra final
+  redundante, parámetros ordenados y parámetros de tracking conocidos retirados.
+- manageDatabase deriva `id = "source_" + SHA-256(sourceKey)` y ejecuta un
+  upsert atómico. Repetir el envío no crea otro documento para esa URL.
+- La operación `UPSERT` llega por el tópico de solicitudes de manageDatabase y
+  exige firma HMAC-SHA256 de la instancia `discoverSystem`; la solicitud pide
+  respuesta y verifica el ACK correlacionado.
+- Cada envío reemplaza el bloque `discovery` por la observación más reciente,
+  actualiza `lastSeenAt`/`updatedAt` y conserva `firstDiscoveredAt` y el bloque
+  `bi`, cuyo estado inicial es `PENDING`.
+- Un error de persistencia se registra y no detiene los upserts de otras páginas
+  en el mismo ciclo. Un ciclo posterior puede volver a intentar si la página
+  vuelve a aparecer en los resultados.
 
-1. Nombre de colección soportado y esquema/versionado de fuente y hallazgo.
-2. Operaciones de creación, consulta y actualización, con sus sobres Kafka y
-   respuestas de éxito/error.
-3. Clave de negocio única y alcance de deduplicación, confirmados por el dueño
-   del contrato.
-4. Semántica de actualización/retirada de hallazgos existentes.
-5. Regla de firma/autorización para esa colección y configuración de la clave.
-6. Cambios en `manageDatabase` para registrar la nueva colección/esquema,
-   validarlo por operación y exponer el contrato acordado.
-
-Hasta recibir esos datos, el scheduler no envía mensajes de fuentes/hallazgos a
-`manageDatabase`; tampoco se afirma deduplicación ni exactly-once para el nuevo
-flujo.
+Pendiente para que BI pueda consumir el registro: añadir una consulta/listado de
+`discoveredSources` por categoría y estado (el `GET_MANY` genérico todavía no
+está implementado). El flujo autónomo no mantiene una cola durable de reintentos
+ni el historial de snapshots de evidencia; `discovery` contiene el snapshot más
+reciente. No se afirma procesamiento exactly-once, aunque el upsert evita
+duplicación por URL canónica.
 
 ## Flujo BI → engineBroker y listener Kafka existente
 

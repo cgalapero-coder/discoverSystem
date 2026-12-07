@@ -1,13 +1,16 @@
 package com.gtech.automaticbroker.discoversystem.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.gtech.automaticbroker.discoversystem.integration.WebSearchRestClient;
 import com.gtech.automaticbroker.discoversystem.config.DiscoverySearchProperties;
 import com.gtech.automaticbroker.discoversystem.domain.PublicSearchResult;
+import com.gtech.automaticbroker.discoversystem.integration.ManageDatabaseClient;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -27,23 +30,22 @@ class DiscoverySchedulerTest {
                 "Página indexada con el título: Global equity ETF investment recommendation",
                 "The fund is an ETF. An analyst recommendation discusses inflation.",
                 List.of());
-        when(provider.search("financial instruments stocks shares bonds funds ETFs", 4))
-                .thenReturn(List.of(result));
-        when(provider.search(
-                "published investment recommendations analyst ratings buy sell hold target price", 4))
-                .thenReturn(List.of(result));
-        when(provider.search(
-                "economic news inflation interest rates GDP unemployment central banks", 4))
-                .thenReturn(List.of(result));
+        for (DiscoveryQuery query : DiscoveryQueries.all()) {
+            when(provider.search(
+                    query.query(), query.requiredTitleAnyGroups(), query.requiredAnyGroups(),
+                    query.requiredUrlAnyGroups(), 4))
+                    .thenReturn(List.of(result));
+        }
         DiscoveryScheduler scheduler = scheduler(provider, 4);
 
         scheduler.runScheduledDiscovery();
 
         assertThat(output)
-                .contains("Autonomous discovery started provider=webSearch queryCount=3")
+                .contains("Autonomous discovery started provider=webSearch queryCount=5")
                 .contains("\"categories\"")
                 .contains("FINANCIAL_INSTRUMENTS")
                 .contains("INVESTMENT_RECOMMENDATIONS")
+                .contains("ECONOMIC_DATA")
                 .contains("ECONOMIC_NEWS")
                 .contains("\"observedAssetSubtypes\"")
                 .contains("\"classificationStatus\" : \"PROVISIONAL_KEYWORD_MATCH_UNVERIFIED\"")
@@ -54,7 +56,11 @@ class DiscoverySchedulerTest {
     @Test
     void reportsEmptySearchAndDoesNotClaimPagesWereDiscovered(CapturedOutput output) {
         PublicSearchProvider provider = mock(PublicSearchProvider.class);
-        when(provider.search(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyInt()))
+        when(provider.search(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.<List<String>>anyList(),
+                org.mockito.ArgumentMatchers.<List<String>>anyList(),
+                org.mockito.ArgumentMatchers.<List<String>>anyList(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of());
         DiscoveryScheduler scheduler = scheduler(provider, 3);
 
@@ -68,7 +74,11 @@ class DiscoverySchedulerTest {
     @Test
     void reportsWebSearchFailures(CapturedOutput output) {
         PublicSearchProvider provider = mock(PublicSearchProvider.class);
-        when(provider.search(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyInt()))
+        when(provider.search(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.<List<String>>anyList(),
+                org.mockito.ArgumentMatchers.<List<String>>anyList(),
+                org.mockito.ArgumentMatchers.<List<String>>anyList(),
+                org.mockito.ArgumentMatchers.anyInt()))
                 .thenThrow(new WebSearchRestClient.WebSearchException("webSearch unavailable"));
         DiscoveryScheduler scheduler = scheduler(provider, 3);
 
@@ -80,11 +90,17 @@ class DiscoverySchedulerTest {
     }
 
     private DiscoveryScheduler scheduler(PublicSearchProvider provider, int resultsPerQuery) {
+        ManageDatabaseClient manageDatabaseClient = mock(ManageDatabaseClient.class);
+        ObjectNode stored = new ObjectMapper().createObjectNode();
+        stored.put("id", "source-test");
+        stored.putObject("bi").put("reviewStatus", "PENDING");
+        when(manageDatabaseClient.upsertDiscoveredSource(any(ObjectNode.class))).thenReturn(stored);
         return new DiscoveryScheduler(
                 provider,
                 new DiscoverySearchProperties(
                         URI.create("http://127.0.0.1:8093"), Duration.ofSeconds(2), resultsPerQuery),
                 new ProvisionalPageClassifier(new ObjectMapper()),
-                new ObjectMapper());
+                new ObjectMapper(),
+                manageDatabaseClient);
     }
 }

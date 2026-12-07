@@ -10,27 +10,85 @@ public final class DiscoveryQueries {
     private static final List<DiscoveryQuery> QUERIES = List.of(
             new DiscoveryQuery(
                     "FINANCIAL_INSTRUMENTS",
-                    "financial instruments stocks shares bonds funds ETFs",
+                    "stock prices share prices bonds ETF fund data",
                     List.of(
                             "stock", "stocks", "share", "shares", "equity", "equities",
                             "bond", "bonds", "fixed income", "fund", "funds", "ETF", "ETFs",
                             "exchange-traded fund", "exchange traded fund", "financial instrument",
                             "financial instruments", "security", "securities", "derivative",
+                            "derivatives", "commodity", "commodities"),
+                    List.of(List.of(
+                            "stock", "stocks", "share", "shares", "equity", "equities",
+                            "bond", "bonds", "ETF", "ETFs", "fund", "funds", "derivative",
                             "derivatives", "commodity", "commodities")),
+                    List.of(List.of(
+                            "price", "prices", "quote", "quotes", "market data", "price series",
+                            "yield", "holdings", "performance", "index level"))),
+            new DiscoveryQuery(
+                    "FINANCIAL_INSTRUMENTS",
+                    "ETF listings ISIN symbol market price",
+                    List.of(
+                            "ETF", "ETFs", "exchange-traded fund", "exchange traded fund",
+                            "fund", "funds", "stock", "stocks", "equity", "equities",
+                            "bond", "bonds", "financial instrument", "securities"),
+                    List.of(),
+                    List.of(
+                            List.of("ISIN"),
+                            List.of("Symbol"),
+                            List.of("Last Price")),
+                    List.of(List.of(
+                            "etf", "fund", "stock", "equity", "bond", "instrument", "security",
+                            "product_directory", "market-data", "marketdata", "quotes", "screener"))),
             new DiscoveryQuery(
                     "INVESTMENT_RECOMMENDATIONS",
-                    "published investment recommendations analyst ratings buy sell hold target price",
+                    "analyst ratings buy sell hold price target recommendation",
                     List.of(
                             "investment recommendation", "analyst recommendation", "analyst rating",
                             "buy rating", "sell rating", "hold rating", "target price",
-                            "upgrade", "downgrade")),
+                            "upgrade", "downgrade"),
+                    List.of(List.of(
+                            "analyst rating", "analyst recommendation", "buy rating", "sell rating",
+                            "hold rating", "target price", "price target")),
+                    List.of(List.of(
+                            "stock", "stocks", "share", "shares", "equity", "equities",
+                            "fund", "funds", "company", "issuer"))),
+            new DiscoveryQuery(
+                    "ECONOMIC_DATA",
+                    "inflation consumer prices GDP unemployment interest rates central bank data statistics",
+                    List.of(
+                            "inflation", "consumer prices", "consumer price index", "CPI", "GDP",
+                            "gross domestic product", "unemployment", "interest rate", "central bank",
+                            "central bank total assets", "economic indicator", "statistics", "dataset",
+                            "time series"),
+                    List.of(List.of(
+                            "inflation", "consumer prices", "consumer price index", "GDP",
+                            "unemployment", "interest rate", "central bank", "economic growth",
+                            "monetary policy", "central bank total assets"),
+                            List.of(
+                                    "dataset", "data series", "time series", "data portal", "database",
+                                    "statistics", "indicator", "indicators", "overview")),
+                    List.of(List.of(
+                            "statistics", "indicator", "dataset", "data series", "time series",
+                            "data portal", "economic data", "observations"))),
             new DiscoveryQuery(
                     "ECONOMIC_NEWS",
-                    "economic news inflation interest rates GDP unemployment central banks",
+                    "economic news inflation CPI GDP unemployment employment interest rates FOMC central bank press release policy statement",
                     List.of(
-                            "inflation", "interest rate", "interest rates", "GDP",
-                            "gross domestic product", "unemployment", "central bank",
-                            "economic growth", "monetary policy")));
+                            "inflation", "consumer prices", "consumer price index", "CPI", "GDP",
+                            "gross domestic product", "unemployment", "employment", "jobs",
+                            "interest rate", "central bank", "economic growth", "monetary policy",
+                            "FOMC", "economic outlook", "retail sales", "industrial production",
+                            "trade balance", "business confidence"),
+                    List.of(),
+                    List.of(List.of(
+                            "inflation", "consumer prices", "consumer price index", "CPI", "GDP",
+                            "gross domestic product", "unemployment", "employment", "jobs",
+                            "interest rate", "central bank", "economic growth", "monetary policy",
+                            "FOMC", "economic outlook", "retail sales", "industrial production",
+                            "trade balance", "business confidence")),
+                    List.of(List.of(
+                            "euro-indicators", "news-articles", "pressreleases", "press-release",
+                            "press-releases", "newsevents", "media/news", "ext/en/news", "news/all"))));
 
     private DiscoveryQueries() {
     }

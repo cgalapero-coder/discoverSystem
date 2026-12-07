@@ -9,7 +9,8 @@ Quiero conectar `discoverSystem` con `webSearch` para que llame por REST síncro
 3. Para el prototipo, genera consultas generales para estas categorías:
    - Instrumentos financieros: acciones, bonos, fondos y ETF.
    - Recomendaciones de inversión publicadas por fuentes externas.
-   - Noticias económicas.
+   - Datos e indicadores económicos.
+   - Noticias económicas, distinguiendo publicaciones informativas de páginas de datos.
    
    No restrinjas las consultas a Europa, Asia, una empresa o un instrumento concreto. Mantén las consultas generales en un lugar fácil de ajustar tras ver los resultados.
 4. Clasifica los resultados en `discoverSystem`, no en `webSearch`. Permite que una misma página tenga varias categorías. Distingue claramente entre clasificación observada, evidencia y cosas aún no verificadas.

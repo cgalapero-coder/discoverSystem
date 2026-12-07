@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gtech.automaticbroker.discoversystem.config.DiscoverySearchProperties;
 import com.gtech.automaticbroker.discoversystem.domain.PublicSearchResult;
+import com.gtech.automaticbroker.discoversystem.integration.ManageDatabaseClient;
+import com.gtech.automaticbroker.discoversystem.integration.SourceUrlCanonicalizer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,16 +25,19 @@ public class DiscoveryScheduler {
     private final DiscoverySearchProperties searchProperties;
     private final ProvisionalPageClassifier classifier;
     private final ObjectMapper objectMapper;
+    private final ManageDatabaseClient manageDatabaseClient;
 
     public DiscoveryScheduler(
             PublicSearchProvider publicSearchProvider,
             DiscoverySearchProperties searchProperties,
             ProvisionalPageClassifier classifier,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ManageDatabaseClient manageDatabaseClient) {
         this.publicSearchProvider = publicSearchProvider;
         this.searchProperties = searchProperties;
         this.classifier = classifier;
         this.objectMapper = objectMapper;
+        this.manageDatabaseClient = manageDatabaseClient;
     }
 
     @Scheduled(
@@ -47,9 +52,12 @@ public class DiscoveryScheduler {
             for (DiscoveryQuery query : queries) {
                 Instant queriedAt = Instant.now();
                 List<PublicSearchResult> results = publicSearchProvider.search(
-                        query.query(), searchProperties.resultsPerQuery());
+                        query.query(), query.requiredTitleAnyGroups(), query.requiredAnyGroups(),
+                        query.requiredUrlAnyGroups(),
+                        searchProperties.resultsPerQuery());
                 for (PublicSearchResult result : results) {
-                    pages.computeIfAbsent(result.url().toString(), ignored -> new ArrayList<>())
+                    String sourceKey = SourceUrlCanonicalizer.canonicalize(result.url().toString());
+                    pages.computeIfAbsent(sourceKey, ignored -> new ArrayList<>())
                             .add(new ProvisionalPageClassifier.SearchObservation(
                                     query.query(), queriedAt, result));
                 }
@@ -59,11 +67,28 @@ public class DiscoveryScheduler {
             if (pages.isEmpty()) {
                 LOGGER.info("Autonomous discovery found no results provider=webSearch");
             } else {
+                int persistedSources = 0;
+                int persistenceFailures = 0;
                 for (List<ProvisionalPageClassifier.SearchObservation> observations : pages.values()) {
-                    String provisionalJson = objectMapper.writerWithDefaultPrettyPrinter()
-                            .writeValueAsString(classifier.classify(observations));
+                    var candidate = classifier.classify(observations);
+                    String provisionalJson = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(candidate);
                     LOGGER.info("Provisional discovery page from webSearch index:\n{}", provisionalJson);
+                    String sourceKey = SourceUrlCanonicalizer.canonicalize(candidate.path("url").asText());
+                    try {
+                        var stored = manageDatabaseClient.upsertDiscoveredSource(candidate);
+                        persistedSources++;
+                        LOGGER.info("Discovered source upserted sourceKey={} id={} reviewStatus={}",
+                                sourceKey, stored.path("id").asText(),
+                                stored.path("bi").path("reviewStatus").asText("UNKNOWN"));
+                    } catch (RuntimeException exception) {
+                        persistenceFailures++;
+                        LOGGER.error("Could not upsert discovered source sourceKey={} errorType={} message={}",
+                                sourceKey, exception.getClass().getSimpleName(),
+                                safeForLog(exception.getMessage(), 250));
+                    }
                 }
+                LOGGER.info("Autonomous discovery persistence completed persistedSources={} failures={}",
+                        persistedSources, persistenceFailures);
             }
             LOGGER.info("Autonomous discovery completed provider=webSearch uniquePages={}", pages.size());
         } catch (JsonProcessingException exception) {

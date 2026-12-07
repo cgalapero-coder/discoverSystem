@@ -41,6 +41,7 @@ public class ProvisionalPageClassifier {
         PublicSearchResult first = observations.getFirst().result();
         URI url = first.url();
         String title = titleFrom(first.title());
+        String pageIdentityText = title + " " + url.getPath();
         String evidenceText = observations.stream()
                 .map(observation -> titleFrom(observation.result().title()) + " "
                         + observation.result().description())
@@ -48,10 +49,23 @@ public class ProvisionalPageClassifier {
                 .trim();
 
         Map<String, LinkedHashSet<String>> classifications = new LinkedHashMap<>();
-        for (DiscoveryQuery query : DiscoveryQueries.all()) {
-            List<String> matchedTerms = DiscoveryQueries.matches(evidenceText, query);
+        for (SearchObservation observation : observations) {
+            DiscoveryQuery query = queryForSearchText(observation.query());
+            if (query == null) {
+                continue;
+            }
+            String observedText = titleFrom(observation.result().title()) + " "
+                    + observation.result().description();
+            // Navigation text is often repeated on every page of a site. For
+            // financial instruments, use page identity (title + URL) so a
+            // global menu cannot make an ETF page look like a stock/bond page.
+            String classificationText = "FINANCIAL_INSTRUMENTS".equals(query.category())
+                    ? titleFrom(observation.result().title()) + " " + observation.result().url().getPath()
+                    : observedText;
+            List<String> matchedTerms = DiscoveryQueries.matches(classificationText, query);
             if (!matchedTerms.isEmpty()) {
-                classifications.put(query.category(), new LinkedHashSet<>(matchedTerms));
+                classifications.computeIfAbsent(query.category(), ignored -> new LinkedHashSet<>())
+                        .addAll(matchedTerms);
             }
         }
 
@@ -59,6 +73,13 @@ public class ProvisionalPageClassifier {
         document.put("url", url.toString());
         document.put("domain", url.getHost());
         document.put("title", title);
+        PageType pageType = classifyPageType(url, title);
+        document.put("pageType", pageType.value());
+        document.put("pageTypeStatus", pageType.evidence().isEmpty()
+                ? "NO_PAGE_TYPE_PATTERN_MATCH"
+                : "URL_TITLE_PATTERN_MATCH_UNVERIFIED");
+        ArrayNode pageTypeEvidence = document.putArray("pageTypeEvidence");
+        pageType.evidence().forEach(pageTypeEvidence::add);
         document.put("observedAt", observations.getFirst().observedAt().toString());
         document.putNull("publishedAt");
         document.put("summary", first.description());
@@ -73,6 +94,8 @@ public class ProvisionalPageClassifier {
             ObjectNode item = categories.addObject();
             item.put("category", category);
             item.put("classification", "OBSERVED_KEYWORD_MATCH");
+            item.put("matchedFrom", "FINANCIAL_INSTRUMENTS".equals(category)
+                    ? "TITLE_AND_URL" : "TITLE_AND_EXCERPT");
             ArrayNode terms = item.putArray("matchedTerms");
             matchedTerms.forEach(terms::add);
             ArrayNode supportingEvidence = item.putArray("supportingEvidence");
@@ -88,15 +111,15 @@ public class ProvisionalPageClassifier {
         });
 
         ArrayNode subtypes = document.putArray("observedAssetSubtypes");
-        String lowerEvidence = evidenceText.toLowerCase(Locale.ROOT);
+        String lowerPageIdentity = pageIdentityText.toLowerCase(Locale.ROOT);
         ArrayNode observedInstruments = document.putArray("observedInstruments");
         DiscoveryQueries.assetSubtypeIndicators().forEach((subtype, indicators) -> {
             if (indicators.stream().anyMatch(indicator ->
-                    DiscoveryQueries.matches(lowerEvidence, new DiscoveryQuery(
+                    DiscoveryQueries.matches(lowerPageIdentity, new DiscoveryQuery(
                             "ASSET_SUBTYPE", "", List.of(indicator))).size() > 0)) {
                 ObjectNode item = subtypes.addObject();
                 item.put("subtype", subtype);
-                item.put("status", "OBSERVED_KEYWORD_MATCH_UNVERIFIED");
+                item.put("status", "TITLE_OR_URL_KEYWORD_MATCH_UNVERIFIED");
                 observedInstruments.add(subtype);
             }
         });
@@ -135,6 +158,11 @@ public class ProvisionalPageClassifier {
         appendLabelledValues(regions, "region", evidenceText);
         classifications.keySet().forEach(themes::add);
         appendLabelledValues(periods, "(?:reporting period|period covered)", evidenceText);
+        boolean hasExplicitInstrumentIdentifier = entities.size() > 0 || tickers.size() > 0
+                || isins.size() > 0 || leis.size() > 0;
+        document.put("instrumentDetectionStatus", hasExplicitInstrumentIdentifier
+                ? "EXPLICIT_LABELLED_IDENTIFIERS_FOUND_UNVERIFIED"
+                : "NO_INDIVIDUAL_INSTRUMENT_IDENTIFIERS_FOUND");
 
         ArrayNode searches = document.putArray("searches");
         observations.forEach(observation -> {
@@ -147,6 +175,30 @@ public class ProvisionalPageClassifier {
         addSuggestions(suggestions, classifications.keySet());
         document.put("suggestionsAreUnverified", true);
         return document;
+    }
+
+    private PageType classifyPageType(URI url, String title) {
+        String path = url.getPath().toLowerCase(Locale.ROOT);
+        String normalizedTitle = title.toLowerCase(Locale.ROOT);
+        if (path.matches(".*/(?:products/[^/]+/)?(?:list|screener)/?$")
+                || path.matches(".*/products/[^/]+/(?:list|screener)/?$")) {
+            return new PageType("ASSET_LISTING", List.of("URL_PATH_LIST_OR_SCREENER"));
+        }
+        if (path.matches(".*/(?:news|press|article|articles|release|releases)(?:/.*)?$")) {
+            return new PageType("NEWS_OR_PRESS_PAGE", List.of("URL_PATH_NEWS_OR_PRESS"));
+        }
+        if (List.of("recommendation", "analyst", "rating", "price target").stream()
+                .anyMatch(term -> path.contains(term.replace(' ', '-')) || normalizedTitle.contains(term))) {
+            return new PageType("INVESTMENT_RECOMMENDATION_PAGE", List.of("URL_OR_TITLE_RECOMMENDATION_SIGNAL"));
+        }
+        if (List.of("dataset", "statistics", "indicator", "time-series", "data-portal").stream()
+                .anyMatch(term -> path.contains(term) || normalizedTitle.contains(term.replace('-', ' ')))) {
+            return new PageType("ECONOMIC_DATA_PAGE", List.of("URL_OR_TITLE_DATA_SIGNAL"));
+        }
+        if (path.contains("/products/")) {
+            return new PageType("ASSET_PRODUCT_PAGE", List.of("URL_PATH_PRODUCTS"));
+        }
+        return new PageType("OTHER", List.of());
     }
 
     private void appendMatches(
@@ -177,6 +229,13 @@ public class ProvisionalPageClassifier {
                 .orElseThrow(() -> new IllegalArgumentException("Unknown discovery category " + category));
     }
 
+    private DiscoveryQuery queryForSearchText(String searchText) {
+        return DiscoveryQueries.all().stream()
+                .filter(query -> query.query().equals(searchText))
+                .findFirst()
+                .orElse(null);
+    }
+
     private void addSuggestions(ArrayNode suggestions, Iterable<String> categories) {
         for (String category : categories) {
             switch (category) {
@@ -184,6 +243,8 @@ public class ProvisionalPageClassifier {
                         suggestions.add("SUGGESTION: Verify the instrument type, issuer, identifiers, and source date.");
                 case "INVESTMENT_RECOMMENDATIONS" ->
                         suggestions.add("SUGGESTION: Verify the recommendation author, publication date, methodology, and stated risks.");
+                case "ECONOMIC_DATA" ->
+                        suggestions.add("SUGGESTION: Verify the indicator definition, source methodology, reporting period, and revision history.");
                 case "ECONOMIC_NEWS" ->
                         suggestions.add("SUGGESTION: Verify the event, affected markets, reporting period, and primary source.");
                 default -> {
@@ -198,5 +259,8 @@ public class ProvisionalPageClassifier {
     }
 
     public record SearchObservation(String query, Instant observedAt, PublicSearchResult result) {
+    }
+
+    private record PageType(String value, List<String> evidence) {
     }
 }
