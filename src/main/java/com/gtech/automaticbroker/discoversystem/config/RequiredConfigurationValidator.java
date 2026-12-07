@@ -14,6 +14,10 @@ public class RequiredConfigurationValidator {
             "DISCOVER_PROFILE",
             "DISCOVER_CONFIG_VERSION",
             "DISCOVER_KAFKA_BOOTSTRAP_SERVERS",
+            "DISCOVER_KAFKA_SECURITY_PROTOCOL",
+            "DISCOVER_KAFKA_SASL_MECHANISM",
+            "DISCOVER_KAFKA_USERNAME",
+            "DISCOVER_KAFKA_PASSWORD",
             "DISCOVER_KAFKA_CONSUMER_GROUP",
             "DISCOVER_KAFKA_REQUEST_TOPIC",
             "DISCOVER_KAFKA_RESPONSE_TOPIC",
@@ -24,9 +28,6 @@ public class RequiredConfigurationValidator {
             "MANAGEDATABASE_SEND_TIMEOUT",
             "MANAGEDATABASE_RESPONSE_TIMEOUT",
             "DISCOVER_INSTANCE_SIGNING_KEY",
-            "DISCOVER_RESEARCH_MARKET",
-            "DISCOVER_RESEARCH_INSTRUMENT",
-            "DISCOVER_RESEARCH_OBJECTIVE",
             "DISCOVER_SCHEDULE_FIXED_DELAY_MS"
     );
 

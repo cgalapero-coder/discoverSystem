@@ -1,0 +1,26 @@
+Quiero hacer un primer experimento real y mínimo para comprobar que `discoverSystem` puede encontrar fuentes nuevas sin que yo le indique un mercado, región o instrumento concretos.
+
+Antes de editar, inspecciona el proyecto actual y confirma cómo se ejecuta el scheduler, qué dependencias de búsqueda existen y si hay alguna integración externa reutilizable. Después implementa una prueba de concepto con estas condiciones:
+
+OBJETIVO
+- El scheduler inicia periódicamente una búsqueda basada en una misión general, no en `DISCOVER_RESEARCH_MARKET`, `DISCOVER_RESEARCH_INSTRUMENT` ni en valores que presupongan que ya conozco qué mercado buscar.
+- Misión inicial: “Explorar fuentes públicas para descubrir fondos, activos o mercados financieros potencialmente relevantes; encontrar páginas o documentos que aporten información verificable y explicar brevemente qué se encontró y por qué podría ser relevante”.
+- Usa un proveedor real de búsqueda externa. No simules resultados ni devuelvas ejemplos inventados.
+- Si hace falta una API key, añádela como configuración de entorno con un nombre claro y documenta cómo obtener/configurarla. No escribas la clave en el repositorio ni en logs.
+- Si el proyecto no tiene conectividad, credenciales o un proveedor disponible, no ocultes el bloqueo: indica exactamente qué falta para poder ejecutar la prueba real.
+
+RESULTADO DE ESTA PRUEBA
+- Por ahora solo imprime en el log los resultados recibidos: nombre o título, URL, fragmento/descripción y fecha de consulta.
+- Limita cada ejecución a un número pequeño de resultados configurable.
+- Registra con claridad cuándo la búsqueda empieza, termina, no encuentra resultados o falla.
+- No persistas resultados en MongoDB ni `manageDatabase` todavía.
+- No llames a `engineBroker`: investigar y elaborar análisis corresponde a otro flujo; esta prueba es solo para comprobar búsqueda y descubrimiento de candidatos.
+
+CAMBIOS ACOTADOS
+- Sustituye la entrada obligatoria de mercado/instrumento/objetivo por una misión general configurable o por un valor inicial documentado.
+- Conserva el intervalo del scheduler como configuración operativa.
+- No añadas todavía evaluación financiera, recomendaciones de inversión, deduplicación, crawling recursivo ni procesamiento con un LLM.
+- No elimines el flujo Kafka existente sin explicar primero quién lo usa y qué contrato rompería.
+- No muestres valores secretos de `mac.env`, `.env` ni archivos similares.
+
+Al terminar, resume qué archivos cambiaste, qué proveedor real usa la prueba, qué configuración necesita y cómo puedo ejecutarla para ver resultados en el log. Distingue claramente entre resultados reales del proveedor y cualquier mensaje operativo del servicio.

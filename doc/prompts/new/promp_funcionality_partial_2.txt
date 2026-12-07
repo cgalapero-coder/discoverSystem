@@ -1,0 +1,19 @@
+Revisa el estado actual del repositorio y el documento «Pendientes y bloqueos para descubrimiento autónomo».
+
+Implementa únicamente mejoras que no requieran inventar contratos externos. En concreto:
+
+1. Confirma que el scheduler usa AutonomousDiscoveryUseCase y no invoca engineBroker.
+2. Confirma que el pipeline usa los puertos DiscoveryProvider, DiscoveryEvaluator y DiscoveryFindingRepository.
+3. Mejora, si hace falta, el registro de ejecuciones omitidas y fallidas para que no se reporten como descubrimientos exitosos.
+4. Añade o ajusta pruebas unitarias para esos comportamientos y para verificar que el producer Kafka hereda las propiedades SASL desde KafkaProperties.
+5. Actualiza la documentación para explicar los puertos existentes y enumerar la información concreta que falta para añadir proveedores, evaluación productiva y persistencia.
+
+Restricciones:
+- No crees proveedores externos ficticios, reglas de evaluación arbitrarias ni adaptadores de persistencia con esquemas supuestos.
+- No reutilices discoveryResults para guardar fuentes o hallazgos.
+- No cambies ni elimines el listener Kafka de investigación mientras no se confirme quién lo usa.
+- No cambies el contrato de engineBroker ni el de manageDatabase.
+- No muestres ni copies secretos de archivos locales.
+- Ejecuta las pruebas disponibles y resume los cambios y cualquier bloqueo restante.
+
+Primero inspecciona el estado real del código. Si alguno de los puntos ya está implementado, no lo dupliques; informa qué verificaste y trabaja solo en lo que falte.

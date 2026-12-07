@@ -1,0 +1,32 @@
+Implementa en este repositorio la arquitectura de discoverSystem descrita abajo. Antes de editar, inspecciona el código y los contratos existentes de manageDatabase y engineBroker que estén disponibles en este workspace. No inventes endpoints, colecciones, campos ni comportamiento de servicios externos: si el contrato necesario no está en el repositorio, detente y enumera exactamente qué información falta.
+
+ARQUITECTURA OBJETIVO
+- discoverSystem debe ejecutarse autónomamente según su scheduler, consultar proveedores de descubrimiento, encontrar fuentes/hallazgos nuevos, evaluarlos y registrarlos en manageDatabase.
+- engineBroker debe investigar solo bajo demanda mediante REST desde BI. discoverSystem no debe invocar engineBroker en su flujo autónomo.
+- Conserva los listeners Kafka existentes solo si son compatibles con esa arquitectura y contratos actuales; explica qué función tienen.
+
+ESTADO OBSERVADO
+- Existe DiscoveryScheduler, que genera una tarea periódica con market, instrument y objective configurados.
+- DiscoveryService actualmente devuelve evidencia de control NO_EXTERNAL_SOURCE.
+- DiscoveryWorkflow llama a engineBroker por POST /api/v1/research con simulation=true y luego guarda el resultado mediante ManageDatabaseClient por Kafka.
+- No se encontraron proveedores de fuentes ni lógica real de evaluación.
+- ManageDatabaseClient persiste en discoveryResults; no se ha confirmado que exista una colección/contrato para fuentes descubiertas.
+- KafkaConfiguration construye manualmente un productor; verifica que herede toda la configuración de seguridad SASL definida en application.yml.
+
+REGLAS
+1. No cambies contratos externos sin evidencia en el código. Si falta información sobre proveedores, APIs, autenticación, cuotas, esquema de persistencia o flujo BI→engineBroker, informa y deja esa parte sin implementar.
+2. Mantén las responsabilidades separadas: descubrimiento autónomo en discoverSystem; investigación de engineBroker iniciada por BI mediante REST.
+3. No guardes credenciales ni secretos en el repositorio. Revisa mac.env y cualquier otro archivo de entorno; no copies sus valores a logs, documentación o respuestas.
+4. Implementa cambios pequeños, coherentes con la estructura actual y con configuración externalizada.
+5. Añade o adapta pruebas unitarias para cada comportamiento que implementes y ejecuta las pruebas disponibles. No simules integraciones externas como si fueran reales.
+6. Antes de terminar, resume archivos cambiados, comportamiento implementado, pruebas ejecutadas, contratos asumidos y bloqueos pendientes.
+
+PLAN POR FASES
+Fase A: inspecciona el repositorio y devuelve un mapa de arquitectura y una lista de contratos que faltan. No edites aún. Señala qué fases se pueden implementar solo con información local.
+Fase B: elimina la llamada automática a engineBroker del flujo autónomo y ajusta el scheduler para invocar un caso de uso de descubrimiento autónomo, separado de las solicitudes de investigación. Conserva únicamente los comportamientos respaldados por contratos existentes.
+Fase C: define interfaces y modelos internos para proveedores, fuentes encontradas, hallazgos, evaluación y resultados. No agregues proveedores ficticios. Implementa proveedores solo cuando haya API/configuración documentada en el repositorio.
+Fase D: implementa persistencia de fuentes/hallazgos únicamente si se encuentra un contrato válido de manageDatabase; añade idempotencia/deduplicación basada en claves justificadas por ese contrato. Si no hay contrato, deja una interfaz y documenta el bloqueo, sin enviar mensajes incompatibles.
+Fase E: revisa la seguridad y configuración Kafka, especialmente el productor personalizado y SASL. Corrige solo con una solución compatible con la configuración Spring Boot/Kafka utilizada.
+Fase F: añade pruebas unitarias y documentación precisa para el comportamiento implementado y los límites restantes.
+
+Empieza ahora por la Fase A. Devuelve primero el diagnóstico y el plan, sin modificar archivos. Después espera mi autorización antes de pasar a la Fase B.

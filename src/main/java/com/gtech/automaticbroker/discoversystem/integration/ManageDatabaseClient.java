@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gtech.automaticbroker.discoversystem.config.DiscoverProperties;
 import com.gtech.automaticbroker.discoversystem.config.IntegrationProperties;
 import com.gtech.automaticbroker.discoversystem.domain.DiscoveryResult;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.net.URI;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -75,22 +78,59 @@ public class ManageDatabaseClient {
                 objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Object.class)));
         document.put("occurredAt", java.time.Instant.now().toString());
 
-        String databaseMessageId = UUID.randomUUID().toString();
-        String databaseCorrelationId = UUID.randomUUID().toString();
         Map<String, Object> payload = new java.util.LinkedHashMap<>();
         payload.put("collection", "discoveryResults");
         payload.put("instanceId", discoverProperties.instanceId());
         payload.put("document", document);
-        payload.put("signature", signer.sign(
-                payload, "CREATE", databaseMessageId, databaseCorrelationId, integrationProperties.instanceSigningKey()));
+        JsonNode result = sendRequest("CREATE", payload);
+        if (!discoverProperties.instanceId().equals(result.path("instanceId").asText())
+                || !taskId.equals(result.path("taskId").asText())
+                || !correlationId.equals(result.path("correlationId").asText())) {
+            throw new IllegalStateException("manageDatabase returned a result for another discovery task");
+        }
+        return result;
+    }
 
+    public JsonNode upsertDiscoveredSource(ObjectNode provisionalPage) {
+        String discoveredUrl = text(provisionalPage, "url");
+        String canonicalUrl = SourceUrlCanonicalizer.canonicalize(discoveredUrl);
+        URI uri = URI.create(canonicalUrl);
+        ObjectNode discovery = provisionalPage.deepCopy();
+        discovery.put("url", canonicalUrl);
+        Map<String, Object> document = new LinkedHashMap<>();
+        document.put("contractVersion", "1");
+        document.put("sourceKey", canonicalUrl);
+        document.put("canonicalUrl", canonicalUrl);
+        document.put("domain", uri.getHost().toLowerCase(java.util.Locale.ROOT));
+        document.put("title", text(provisionalPage, "title"));
+        document.put("discovery", objectMapper.convertValue(
+                discovery,
+                objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Object.class)));
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("collection", "discoveredSources");
+        payload.put("instanceId", discoverProperties.instanceId());
+        payload.put("document", document);
+        JsonNode result = sendRequest("UPSERT", payload);
+        if (!canonicalUrl.equals(result.path("sourceKey").asText())
+                || !canonicalUrl.equals(result.path("canonicalUrl").asText())) {
+            throw new IllegalStateException("manageDatabase returned a different discovered source");
+        }
+        return result;
+    }
+
+    private JsonNode sendRequest(String operation, Map<String, Object> payload) {
+        String messageId = UUID.randomUUID().toString();
+        String correlationId = UUID.randomUUID().toString();
+        payload.put("signature", signer.sign(
+                payload, operation, messageId, correlationId, integrationProperties.instanceSigningKey()));
         CompletableFuture<JsonNode> responseFuture = new CompletableFuture<>();
-        pending.put(databaseCorrelationId, responseFuture);
+        pending.put(correlationId, responseFuture);
         try {
             Map<String, Object> envelope = Map.of(
-                    "messageId", databaseMessageId,
-                    "correlationId", databaseCorrelationId,
-                    "operation", "CREATE",
+                    "messageId", messageId,
+                    "correlationId", correlationId,
+                    "operation", operation,
                     "payload", payload,
                     "responseRequired", true);
             try {
@@ -101,9 +141,9 @@ public class ManageDatabaseClient {
                         .get(integrationProperties.manageDatabaseSendTimeout().toMillis(), TimeUnit.MILLISECONDS);
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while sending discovery result to manageDatabase", exception);
+                throw new IllegalStateException("Interrupted while sending request to manageDatabase", exception);
             } catch (ExecutionException | TimeoutException exception) {
-                throw new IllegalStateException("Could not send discovery result to manageDatabase", exception);
+                throw new IllegalStateException("Could not send request to manageDatabase", exception);
             }
             JsonNode response;
             try {
@@ -115,25 +155,22 @@ public class ManageDatabaseClient {
             } catch (ExecutionException | TimeoutException exception) {
                 throw new IllegalStateException("Timed out waiting for manageDatabase response", exception);
             }
-            if (!databaseMessageId.equals(text(response, "requestId"))
-                    || !databaseCorrelationId.equals(text(response, "correlationId"))
-                    || !"CREATE".equals(text(response, "operation"))) {
-                throw new IllegalStateException("manageDatabase response does not match the discovery result request");
+            if (!messageId.equals(text(response, "requestId"))
+                    || !correlationId.equals(text(response, "correlationId"))
+                    || !operation.equals(text(response, "operation"))) {
+                throw new IllegalStateException("manageDatabase response does not match the request");
             }
             if (!"SUCCESS".equals(text(response, "status"))) {
-                throw new IllegalStateException("manageDatabase rejected the discovery result: "
+                throw new IllegalStateException("manageDatabase rejected the request: "
                         + response.path("error").path("code").asText("UNKNOWN"));
             }
             JsonNode result = response.get("result");
-            if (result == null || result.isNull() || !result.path("instanceId").asText().equals(
-                    discoverProperties.instanceId())
-                    || !taskId.equals(result.path("taskId").asText())
-                    || !correlationId.equals(result.path("correlationId").asText())) {
-                throw new IllegalStateException("manageDatabase returned a result for another instance");
+            if (result == null || result.isNull() || !result.isObject()) {
+                throw new IllegalStateException("manageDatabase returned an empty result");
             }
             return result;
         } finally {
-            pending.remove(databaseCorrelationId, responseFuture);
+            pending.remove(correlationId, responseFuture);
         }
     }
 
