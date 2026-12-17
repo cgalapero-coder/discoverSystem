@@ -184,7 +184,10 @@ public class ProvisionalPageClassifier {
                 || path.matches(".*/products/[^/]+/(?:list|screener)/?$")) {
             return new PageType("ASSET_LISTING", List.of("URL_PATH_LIST_OR_SCREENER"));
         }
-        if (path.matches(".*/(?:news|press|article|articles|release|releases)(?:/.*)?$")) {
+        if (path.matches(".*/(?:download|symdir/[^/]+\\.txt)$")) {
+            return new PageType("ASSET_LISTING", List.of("URL_PATH_LISTING_DOWNLOAD"));
+        }
+        if (path.matches(".*/(?:news|press|article|articles|release|releases|news-releases)(?:/.*)?$")) {
             return new PageType("NEWS_OR_PRESS_PAGE", List.of("URL_PATH_NEWS_OR_PRESS"));
         }
         if (List.of("recommendation", "analyst", "rating", "price target").stream()
@@ -247,6 +250,12 @@ public class ProvisionalPageClassifier {
                         suggestions.add("SUGGESTION: Verify the indicator definition, source methodology, reporting period, and revision history.");
                 case "ECONOMIC_NEWS" ->
                         suggestions.add("SUGGESTION: Verify the event, affected markets, reporting period, and primary source.");
+                case "INDEX_CONSTITUENTS" ->
+                        suggestions.add("SUGGESTION: Verify the index provider, composition date, and each member's ticker and market.");
+                case "EXCHANGE_LISTINGS" ->
+                        suggestions.add("SUGGESTION: Verify the exchange, listing date, and instrument identifiers.");
+                case "COMPANY_NEWS" ->
+                        suggestions.add("SUGGESTION: Verify the issuer, ticker, publication date, and the original release.");
                 default -> {
                     // No suggestion is emitted for an unrecognized category.
                 }

@@ -41,7 +41,7 @@ class DiscoverySchedulerTest {
         scheduler.runScheduledDiscovery();
 
         assertThat(output)
-                .contains("Autonomous discovery started provider=webSearch queryCount=5")
+                .contains("Autonomous discovery started provider=webSearch queryCount=8")
                 .contains("\"categories\"")
                 .contains("FINANCIAL_INSTRUMENTS")
                 .contains("INVESTMENT_RECOMMENDATIONS")
