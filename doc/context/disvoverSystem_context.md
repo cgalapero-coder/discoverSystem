@@ -6,6 +6,9 @@ futura. Si este documento difiere del código, prevalece la implementación. No 
 incluyen valores reales de credenciales, claves, direcciones privadas ni el
 contenido de ficheros locales de entorno.
 
+Actualizado: 2026-12-18 (rama `feature/MARKET_SOURCES`). Contexto global del
+sistema: `automaticBroker/docs/context/PROJECT_CONTEXT.md`.
+
 ## 1. Propósito y límites
 
 `discoverSystem` es un microservicio Java con Spring Boot que reúne dos flujos
@@ -57,7 +60,7 @@ src/main/java/com/gtech/automaticbroker/discoversystem/
 ```text
 Flujo periódico:
 DiscoveryScheduler
-  -> cinco consultas parametrizadas a webSearch
+  -> ocho consultas parametrizadas a webSearch
   -> agrupa por URL canónica
   -> ProvisionalPageClassifier genera un snapshot JSON
   -> ManageDatabaseClient firma y publica UPSERT
@@ -82,7 +85,7 @@ ManageDatabaseClient
 
 `Application` habilita la planificación. `DiscoveryScheduler` se ejecuta con el
 intervalo `DISCOVER_SCHEDULE_FIXED_DELAY_MS` e inicia a los 100 ms. La búsqueda
-secuencial ejecuta las cinco entradas declaradas en `DiscoveryQueries`:
+secuencial ejecuta las ocho entradas declaradas en `DiscoveryQueries`:
 
 | Categoría | Propósito de consulta |
 |---|---|
@@ -91,6 +94,9 @@ secuencial ejecuta las cinco entradas declaradas en `DiscoveryQueries`:
 | `INVESTMENT_RECOMMENDATIONS` | Ratings, recomendaciones, cambios de rating y objetivos de precio, con contexto de activos o emisores. |
 | `ECONOMIC_DATA` | Indicadores y series macroeconómicas junto con contexto de dataset/portal/estadísticas. |
 | `ECONOMIC_NEWS` | Noticias económicas con términos del tema y rutas editoriales/de prensa. |
+| `INDEX_CONSTITUENTS` | Tablas de composición de índices bursátiles que nombran cada miembro con su ticker. |
+| `EXCHANGE_LISTINGS` | Listados oficiales de bolsas (columna `Symbol`, rutas de descarga); BI los lee sin IA. |
+| `COMPANY_NEWS` | Notas de prensa de empresas que identifican al emisor como `(NYSE: XXX)` o `(NASDAQ: XXX)`. |
 
 `DiscoveryQuery` proporciona el texto `q`, categoría e indicadores, además de
 grupos opcionales de filtros. Cada grupo se envía como parámetro repetido a
@@ -102,7 +108,7 @@ filtros, la búsqueda textual determina los resultados. Las reglas detalladas se
 mantienen en el código `DiscoveryQueries`, que es la fuente de verdad.
 
 El máximo de resultados por búsqueda se configura con
-`DISCOVER_SEARCH_RESULTS_PER_QUERY` (1–20; default 5). Los resultados se agrupan
+`DISCOVER_SEARCH_RESULTS_PER_QUERY` (1–20; default 5; en local `mac.env` usa 20). Los resultados se agrupan
 por URL canónica, de modo que una página recuperada por varias consultas genera
 un candidato con varias observaciones de evidencia.
 
@@ -523,8 +529,10 @@ indexados en webSearch.
 - Las categorías y tipos de página son reglas léxicas, sin evaluación de calidad
   editorial ni validación financiera.
 - `webSearch` no proporciona `publishedAt`; no se infiere.
-- No hay búsqueda/listado de fuentes para BI desde manageDatabase; la colección
-  `discoveredSources` soporta actualmente `UPSERT`, no lectura genérica.
+- discoverSystem solo escribe `discoveredSources` con `UPSERT`. BI lee y procesa
+  esas fuentes con operaciones de dominio propias de manageDatabase
+  (`FIND_SOURCES_TO_ANALYZE`, `CLAIM_SOURCE`…) y guarda su estado en el bloque
+  `bi`, que el `UPSERT` de discoverSystem no modifica.
 - `discovery` mantiene la última observación, no el historial de cambios.
 - No hay reintento durable para una fuente que no reaparezca en búsquedas futuras.
 - Una réplica por instancia es la opción segura actual para el scheduler: cada
@@ -534,8 +542,9 @@ indexados en webSearch.
 - El servicio tiene Actuator y define exposición de `health`, `info` y `metrics`,
   pero no incluye un starter de servidor web; esos endpoints no están disponibles
   por HTTP en la configuración actual.
-- No se afirma que la consulta real de OpenSearch produzca resultados relevantes
-  hasta validar con el índice y corpus desplegados.
+- Validado en local con el índice real (460 documentos a 2026-12-18): 66
+  fuentes registradas, de las que BI extrajo unos 3.700 instrumentos. La
+  calidad depende de las semillas que rastrea webSearch; hay pocas noticias.
 
 ## 13. Archivos de referencia
 
