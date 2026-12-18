@@ -88,7 +88,33 @@ public final class DiscoveryQueries {
                             "trade balance", "business confidence")),
                     List.of(List.of(
                             "euro-indicators", "news-articles", "pressreleases", "press-release",
-                            "press-releases", "newsevents", "media/news", "ext/en/news", "news/all"))));
+                            "press-releases", "newsevents", "media/news", "ext/en/news", "news/all"))),
+            // Index composition tables name each member with its ticker (Wikipedia index pages).
+            new DiscoveryQuery(
+                    "INDEX_CONSTITUENTS",
+                    "stock market index constituents components companies ticker symbol sector",
+                    List.of("constituents", "components", "index", "ticker", "symbol"),
+                    List.of(),
+                    List.of(
+                            List.of("constituents", "components", "component companies"),
+                            List.of("ticker", "symbol"),
+                            List.of("stock market index", "stock index", "index"))),
+            // Official listings name thousands of instruments with their identifiers; BI reads them without AI.
+            new DiscoveryQuery(
+                    "EXCHANGE_LISTINGS",
+                    "official exchange listing security name symbol ISIN market",
+                    List.of("listing", "security name", "symbol", "ISIN"),
+                    List.of(),
+                    List.of(List.of("Symbol")),
+                    List.of(List.of("download", "symdir"))),
+            // Company press releases identify the issuer as (NYSE: XXX) or (NASDAQ: XXX).
+            new DiscoveryQuery(
+                    "COMPANY_NEWS",
+                    "company announces results quarter shares NYSE NASDAQ press release",
+                    List.of("announces", "reports", "results", "NYSE", "NASDAQ", "shares"),
+                    List.of(),
+                    List.of(List.of("NYSE", "NASDAQ", "Nasdaq")),
+                    List.of(List.of("news-releases"))));
 
     private DiscoveryQueries() {
     }

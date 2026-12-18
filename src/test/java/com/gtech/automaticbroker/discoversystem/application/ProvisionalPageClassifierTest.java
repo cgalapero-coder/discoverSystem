@@ -48,6 +48,35 @@ class ProvisionalPageClassifierTest {
     }
 
     @Test
+    void classifiesMarketSourcesFoundByTheNewQueries() {
+        ProvisionalPageClassifier classifier = new ProvisionalPageClassifier(new ObjectMapper());
+        DiscoveryQuery listings = query("EXCHANGE_LISTINGS");
+        DiscoveryQuery news = query("COMPANY_NEWS");
+
+        var listing = classifier.classify(List.of(new ProvisionalPageClassifier.SearchObservation(
+                listings.query(), Instant.parse("2026-12-17T10:00:00Z"), new PublicSearchResult(
+                        URI.create("https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"),
+                        "Coincidencia textual en el contenido indexado.",
+                        "Symbol|Security Name|Market Category|Test Issue", List.of()))));
+        var release = classifier.classify(List.of(new ProvisionalPageClassifier.SearchObservation(
+                news.query(), Instant.parse("2026-12-17T10:00:00Z"), new PublicSearchResult(
+                        URI.create("https://www.prnewswire.com/news-releases/acme-reports-results-302971084.html"),
+                        "Página indexada con el título: Acme reports third quarter results",
+                        "Acme Corp. (NYSE: ACME) announces results.", List.of()))));
+
+        assertThat(listing.path("pageType").asText()).isEqualTo("ASSET_LISTING");
+        assertThat(listing.path("categories").findValuesAsText("category")).contains("EXCHANGE_LISTINGS");
+        assertThat(release.path("pageType").asText()).isEqualTo("NEWS_OR_PRESS_PAGE");
+        assertThat(release.path("categories").findValuesAsText("category")).contains("COMPANY_NEWS");
+        assertThat(release.path("suggestedResearchQuestions").toString()).contains("issuer, ticker");
+    }
+
+    private static DiscoveryQuery query(String category) {
+        return DiscoveryQueries.all().stream().filter(item -> item.category().equals(category)).findFirst()
+                .orElseThrow();
+    }
+
+    @Test
     void marksUnrecognizedFinancialInstrumentSubtypeAsOther() {
         PublicSearchResult result = new PublicSearchResult(
                 URI.create("https://finance.example.org/securities"),
